@@ -1,1 +1,17 @@
-".env" 
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Logs
+*.log
+
+# Git backup folders
+Backend_Hrms.git/
+Backend_Hrms_Clean/
