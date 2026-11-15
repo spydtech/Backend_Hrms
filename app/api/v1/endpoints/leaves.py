@@ -273,6 +273,8 @@ from datetime import date, datetime
 
 from fastapi import APIRouter, status
 from sqlalchemy import select
+from app.models.notification import NotificationType
+from app.services.notification_service import notify_user, notify_role
 
 from app.api.deps import CurrentUser, DbSession
 from app.exceptions import ConflictError, ForbiddenError, NotFoundError
@@ -448,6 +450,23 @@ async def apply_leave(
             f"Available: {available:g} day(s), Requested: {total_days:g} day(s)"
         )
 
+    # record = LeaveApplication(
+    #     user_id=current_user.id,
+    #     employee_id=current_user.employee_id,
+    #     employee_name=current_user.name,
+    #     leave_type=payload.leave_type,
+    #     from_date=payload.from_date,
+    #     to_date=payload.to_date,
+    #     total_days=total_days,
+    #     half_day=half_day or None,
+    #     reason=payload.reason,
+    #     status=LeaveStatus.pending,
+    # )
+    # session.add(record)
+    # await session.commit()
+    # await session.refresh(record)
+    # return leave_to_response(record)
+
     record = LeaveApplication(
         user_id=current_user.id,
         employee_id=current_user.employee_id,
@@ -461,10 +480,26 @@ async def apply_leave(
         status=LeaveStatus.pending,
     )
     session.add(record)
+    await session.flush()  # ← ensures record.id before notifying
+
+    await notify_role(
+        session,
+        roles=[UserRole.super_admin, UserRole.hr_admin, UserRole.admin],
+        type_=NotificationType.leave_request,
+        title="New Leave Request",
+        body=(
+            f"{current_user.name} applied for "
+            f"{payload.leave_type.value.replace('_', ' ')} "
+            f"from {payload.from_date} to {payload.to_date}"
+        ),
+        link="/admin/leaves",
+        related_id=record.id,
+        actor_id=current_user.id,
+    )
+
     await session.commit()
     await session.refresh(record)
     return leave_to_response(record)
-
 
 @router.get("/my", response_model=list[LeaveApplicationRead])
 async def my_leaves(session: DbSession, current_user: CurrentUser):
@@ -524,6 +559,20 @@ async def approve_leave(
     record.reviewed_by_name = current_user.name
     record.reviewed_at = datetime.utcnow()
     record.review_comment = payload.comment
+    await notify_user(
+        session,
+        user_id=record.user_id,
+        type_=NotificationType.leave_approved,
+        title="Leave Approved",
+        body=(
+            f"Your {record.leave_type.value.replace('_', ' ')} leave "
+            f"from {record.from_date} to {record.to_date} was approved"
+            + (f". {payload.comment}" if payload.comment else "")
+        ),
+        link="/employee/leaves",
+        related_id=record.id,
+        actor_id=current_user.id,
+    )
 
     await session.commit()
     await session.refresh(record)
@@ -551,6 +600,20 @@ async def reject_leave(
     record.reviewed_by_name = current_user.name
     record.reviewed_at = datetime.utcnow()
     record.review_comment = payload.comment
+    await notify_user(
+        session,
+        user_id=record.user_id,
+        type_=NotificationType.leave_rejected,
+        title="Leave Rejected",
+        body=(
+            f"Your {record.leave_type.value.replace('_', ' ')} leave "
+            f"from {record.from_date} to {record.to_date} was rejected"
+            + (f". {payload.comment}" if payload.comment else "")
+        ),
+        link="/employee/leaves",
+        related_id=record.id,
+        actor_id=current_user.id,
+    )
 
     await session.commit()
     await session.refresh(record)
@@ -568,6 +631,16 @@ async def cancel_leave(leave_id: int, session: DbSession, current_user: CurrentU
         raise ConflictError("Only pending leaves can be cancelled")
 
     record.status = LeaveStatus.cancelled
+    await notify_role(
+        session,
+        roles=[UserRole.super_admin, UserRole.hr_admin, UserRole.admin],
+        type_=NotificationType.leave_cancelled,
+        title="Leave Cancelled",
+        body=f"{current_user.name} cancelled leave #{record.id}",
+        link="/admin/leaves",
+        related_id=record.id,
+        actor_id=current_user.id,
+    )
     await session.commit()
     await session.refresh(record)
     return leave_to_response(record)

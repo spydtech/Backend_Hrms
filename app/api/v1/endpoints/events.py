@@ -1,5 +1,7 @@
 from fastapi import APIRouter, status
 from sqlalchemy import select
+from app.models.notification import NotificationType
+from app.services.notification_service import notify_many
 
 from app.api.deps import CurrentUser, DbSession
 from app.exceptions import ForbiddenError, NotFoundError
@@ -54,6 +56,17 @@ async def create_event(
 
     employees = await _resolve_employees(session, payload.employee_ids)
 
+    # event = Event(
+    #     name=payload.name,
+    #     event_date=payload.event_date,
+    #     description=payload.description,
+    # )
+    # event.assigned_employees = employees
+
+    # session.add(event)
+    # await session.commit()
+    # await session.refresh(event)
+    # return event
     event = Event(
         name=payload.name,
         event_date=payload.event_date,
@@ -62,10 +75,26 @@ async def create_event(
     event.assigned_employees = employees
 
     session.add(event)
+    await session.flush()
+
+    if employees:
+        await notify_many(
+            session,
+            user_ids=[u.id for u in employees],
+            type_=NotificationType.new_event,
+            title=f"New Event: {event.name}",
+            body=(
+                f"Scheduled for {event.event_date}"
+                + (f" — {event.description[:100]}" if event.description else "")
+            ),
+            link="/employee/events",
+            related_id=event.id,
+            actor_id=current_user.id,
+        )
+
     await session.commit()
     await session.refresh(event)
     return event
-
 
 @router.put("/{event_id}", response_model=EventRead)
 async def update_event(

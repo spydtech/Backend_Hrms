@@ -141,7 +141,8 @@ import json
 
 from fastapi import APIRouter, status
 from sqlalchemy import select
-
+from app.models.notification import NotificationType
+from app.services.notification_service import notify_many
 from app.api.deps import CurrentUser, DbSession
 from app.exceptions import ConflictError, ForbiddenError, NotFoundError
 from app.models.client import Client
@@ -394,6 +395,24 @@ async def create_project_activity(
     if not content:
         raise ConflictError("Activity content is required")
 
+    # activity = ProjectActivity(
+    #     project_id=project_id,
+    #     user_id=current_user.id,
+    #     content=content,
+    #     activity_type=payload.activityType or "message",
+    #     attachments_json=(
+    #         json.dumps(payload.attachments) if payload.attachments else None
+    #     ),
+    # )
+    # session.add(activity)
+
+    # # Optionally update progress in the same call
+    # if getattr(payload, "progress", None) is not None:
+    #     project.progress = max(0, min(100, int(payload.progress)))
+
+    # await session.commit()
+    # await session.refresh(activity)
+    # return _serialize_activity(activity)
     activity = ProjectActivity(
         project_id=project_id,
         user_id=current_user.id,
@@ -405,14 +424,34 @@ async def create_project_activity(
     )
     session.add(activity)
 
-    # Optionally update progress in the same call
     if getattr(payload, "progress", None) is not None:
         project.progress = max(0, min(100, int(payload.progress)))
+
+    await session.flush()
+
+    notify_ids: set[int] = set()
+    if project.team_lead_id:
+        notify_ids.add(project.team_lead_id)
+    if project.team and project.team.members:
+        for m in project.team.members:
+            notify_ids.add(m.id)
+    notify_ids.discard(current_user.id)
+
+    if notify_ids:
+        await notify_many(
+            session,
+            user_ids=list(notify_ids),
+            type_=NotificationType.project_update,
+            title=f"New update on {project.project_name}",
+            body=content[:150],
+            link=f"/projects/{project_id}",
+            related_id=activity.id,
+            actor_id=current_user.id,
+        )
 
     await session.commit()
     await session.refresh(activity)
     return _serialize_activity(activity)
-
 
 @router.get("/{project_id}/members")
 async def list_project_members(

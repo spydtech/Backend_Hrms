@@ -32,7 +32,7 @@ class UserRead(BaseModel):
 
     id: int
     name: str
-    email: EmailStr
+    email: str
     role: UserRole
     employee_id: str | None = None
     is_active: bool
