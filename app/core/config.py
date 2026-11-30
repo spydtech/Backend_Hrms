@@ -579,8 +579,8 @@ class Settings(BaseSettings):
     LINKEDIN_AUTHOR_URN: str | None = None
     TWITTER_BEARER_TOKEN: str | None = None
 
-    //PUBLIC_CAREERS_URL: str = "http://localhost:5173/careers"
-  PUBLIC_CAREERS_URL: str = "https://api.rubichr.com/careers"
+    # PUBLIC_CAREERS_URL: str = "http://localhost:5173/careers"
+    PUBLIC_CAREERS_URL: str = "https://api.rubichr.com/careers"
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
