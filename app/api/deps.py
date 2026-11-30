@@ -263,27 +263,36 @@
 
 
 
-
 # app/api/deps.py
+from __future__ import annotations
+
+import json
 from typing import Annotated
 
-import jwt
+# ── JWT: work with either PyJWT or python-jose ──────────────
+try:
+    import jwt                        # PyJWT
+    JWTError = jwt.PyJWTError
+except ModuleNotFoundError:            # pragma: no cover
+    from jose import jwt              # python-jose provides `jose.jwt`
+    from jose.exceptions import JWTError  # noqa: F811
+
 from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.permissions import FULL_ACCESS_ROLES
 from app.core.security import decode_access_token
 from app.db.session import get_db
 from app.exceptions import ForbiddenError, UnauthorizedError
 from app.models.user import User, UserRole
 from app.models.company import Company
 from app.models.role import Role, RolePermission
-from app.models.billing import CompanySubscription  # ✅ Added import
+from app.models.billing import CompanySubscription
 from app.repositories.user_repository import UserRepository
 from app.services.user_service import UserService
 from app.services.platform_service import PlatformService
-from app.core.permissions import ALL_PERMISSIONS, FULL_ACCESS_ROLES
 
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -291,6 +300,9 @@ bearer_scheme = HTTPBearer(auto_error=False)
 DbSession = Annotated[AsyncSession, Depends(get_db)]
 
 
+# ─────────────────────────────────────────────────────────────
+# User service / current user
+# ─────────────────────────────────────────────────────────────
 def get_user_service(session: DbSession) -> UserService:
     return UserService(UserRepository(session))
 
@@ -299,14 +311,15 @@ UserServiceDep = Annotated[UserService, Depends(get_user_service)]
 
 
 async def _user_from_credentials(
-    service: UserService, credentials: HTTPAuthorizationCredentials | None
+    service: UserService,
+    credentials: HTTPAuthorizationCredentials | None,
 ) -> User | None:
     if credentials is None:
         return None
     try:
         payload = decode_access_token(credentials.credentials)
         user_id = int(payload["sub"])
-    except (jwt.PyJWTError, KeyError, ValueError):
+    except (JWTError, KeyError, ValueError, TypeError):
         return None
     return await service.repo.get(user_id)
 
@@ -334,6 +347,9 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 OptionalUser = Annotated[User | None, Depends(get_optional_current_user)]
 
 
+# ─────────────────────────────────────────────────────────────
+# Role guards
+# ─────────────────────────────────────────────────────────────
 def require_roles(*roles: UserRole):
     async def _checker(user: CurrentUser) -> User:
         if user.role not in roles:
@@ -351,6 +367,9 @@ async def require_super_admin(user: CurrentUser) -> User:
 SuperAdmin = Annotated[User, Depends(require_super_admin)]
 
 
+# ─────────────────────────────────────────────────────────────
+# Current company
+# ─────────────────────────────────────────────────────────────
 async def get_current_company(
     user: CurrentUser,
     session: DbSession,
@@ -380,6 +399,9 @@ async def get_current_company(
 CurrentCompany = Annotated[Company, Depends(get_current_company)]
 
 
+# ─────────────────────────────────────────────────────────────
+# Platform service
+# ─────────────────────────────────────────────────────────────
 async def get_platform_service(session: DbSession) -> PlatformService:
     return PlatformService(session)
 
@@ -390,7 +412,6 @@ PlatformServiceDep = Annotated[PlatformService, Depends(get_platform_service)]
 # ─────────────────────────────────────────────────────────────
 # Role-name helpers + permission checker
 # ─────────────────────────────────────────────────────────────
-
 def _user_is_full_access(user: User) -> bool:
     if user is None or user.role is None:
         return False
@@ -436,36 +457,50 @@ def require_permission(permission_key: str):
 
 
 # ─────────────────────────────────────────────────────────────
-# ✅ NEW: Service Subscription Checker
+# Service (plan) subscription checker
 # ─────────────────────────────────────────────────────────────
+def _as_service_list(raw) -> list[str]:
+    """Normalise `selected_services` to list[str] (list | JSON str | CSV)."""
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        return [str(x) for x in raw]
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return [str(x) for x in parsed]
+        except json.JSONDecodeError:
+            pass
+        return [s.strip() for s in raw.split(",") if s.strip()]
+    return []
+
 
 def require_service(service_code: str):
     """
-    FastAPI dependency — enforces that the current company has an active 
-    subscription that includes the specified service (e.g., 'payroll', 'hiring').
+    Enforce that the current company has an active/trialing subscription
+    whose `selected_services` contains `service_code` (e.g. 'payroll').
+    Super admins bypass this check.
     """
     async def _checker(
         session: DbSession,
         current_user: CurrentUser,
         company: CurrentCompany,
     ):
-        # Super admins bypass service checks
         if current_user.role == UserRole.super_admin:
             return
 
-        # Fetch the active subscription for this company
         res = await session.execute(
             select(CompanySubscription)
             .where(
                 CompanySubscription.company_id == company.id,
-                CompanySubscription.status.in_(["active", "trialing"])
+                CompanySubscription.status.in_(["active", "trialing"]),
             )
             .order_by(CompanySubscription.id.desc())
         )
         sub = res.scalar_one_or_none()
 
-        # Check if the requested service is in the selected services array
-        if not sub or service_code not in (sub.selected_services or []):
+        if not sub or service_code not in _as_service_list(sub.selected_services):
             raise ForbiddenError(
                 f"Your company has not subscribed to the '{service_code}' service. "
                 "Please upgrade your plan."
