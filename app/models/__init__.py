@@ -425,7 +425,7 @@ __all__ = [
     "JobOpening", "Candidate", "Application", "Interview", "Offer", "Onboarding",
     "AutomationSettings",
     "CompanyScopedMixin",
-    "SubscriptionPlan", " Subscription,", "Invoice", "Payment",
+    "SubscriptionPlan", " Subscription", "Invoice", "Payment",
     "BillingInterval", "SubscriptionStatus", "InvoiceStatus", "PaymentStatus",
     "ActivityLog",
     # ✅ NEW
