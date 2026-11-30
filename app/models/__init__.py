@@ -341,9 +341,9 @@
 # ]
 
 
-
 # app/models/__init__.py
 from app.db.base import Base
+
 from app.models.user import User, UserRole
 from app.models.client import Client
 from app.models.project import Project
@@ -384,8 +384,6 @@ from app.models.billing import (
     BillingInterval, SubscriptionStatus, InvoiceStatus, PaymentStatus,
 )
 from app.models.audit import ActivityLog
-
-# ✅ NEW — makes create_all build the roles / role_permissions / hr_requests tables
 from app.models.role import Role, RolePermission, RoleKind
 from app.models.hr_request import HrRequest, HrRequestStatus
 from app.models.payment import RazorpayPayment
@@ -394,7 +392,9 @@ from app.models.designation import Designation
 from app.models.branch import Branch
 from app.models.team import Team, team_members
 from app.models.employee_org import EmployeeOrg
-from app.models.settings import EmployeeType, IDCardSetting, WorkShift, HolidayPolicy
+from app.models.settings import (
+    EmployeeType, IDCardSetting, WorkShift, HolidayPolicy,
+)
 from app.models.timesheet import (
     TimesheetNotificationSettings,
     TimesheetDepartmentRule,
@@ -418,6 +418,7 @@ __all__ = [
     "Compensation", "CompensationKind", "CompensationLine", "PaymentMethod",
     "DeclarationStatus", "ITDeclaration", "ITReturnRequest",
     "ChatGroup", "ChatGroupMember", "CallLog",
+    "ChatMessage", "ChatPresence",
     "Post", "PostLike", "PostComment",
     "CompanyInformation",
     "Notification", "NotificationType",
@@ -425,20 +426,17 @@ __all__ = [
     "JobOpening", "Candidate", "Application", "Interview", "Offer", "Onboarding",
     "AutomationSettings",
     "CompanyScopedMixin",
-    "SubscriptionPlan", " Subscription", "Invoice", "Payment",
+    "SubscriptionPlan", "Invoice", "Payment",
     "BillingInterval", "SubscriptionStatus", "InvoiceStatus", "PaymentStatus",
     "ActivityLog",
-    # ✅ NEW
     "Role", "RolePermission", "RoleKind",
     "HrRequest", "HrRequestStatus", "RazorpayPayment",
     "Department", "Designation", "Branch", "Team", "team_members", "EmployeeOrg",
-    "EmployeeType", "IDCardSetting", "WorkShift", "HolidayPolicy"
-        # Timesheet settings
+    "EmployeeType", "IDCardSetting", "WorkShift", "HolidayPolicy",
     "TimesheetNotificationSettings",
     "TimesheetDepartmentRule",
     "TimesheetProjectRule",
     "TimesheetHourType",
     "TimesheetActivity",
-    # ✅ NEW — To-Do
     "Todo",
 ]
