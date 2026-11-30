@@ -511,12 +511,23 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
 
-    MYSQL_HOST: str = "localhost"
+    # MYSQL_HOST: str = "localhost"
+    # MYSQL_PORT: int = 3306
+    # MYSQL_USER: str = "root"
+    # MYSQL_PASSWORD: str = "root"
+    # MYSQL_DB: str = "RUBICHRMS"
+    # MYSQL_SCHEMA: str = "RUBICHRMS"
+    # MYSQL_CHARSET: str = "utf8mb4"
+    # MYSQL_COLLATION: str = "utf8mb4_unicode_ci"
+
+ 
+    # ---- Database (live cPanel MySQL) ----
+    MYSQL_HOST: str = "auth-db1983.hstgr.io"
     MYSQL_PORT: int = 3306
-    MYSQL_USER: str = "root"
-    MYSQL_PASSWORD: str = "root"
-    MYSQL_DB: str = "RUBICHRMS"
-    MYSQL_SCHEMA: str = "RUBICHRMS"
+    MYSQL_USER: str = "u861150102_spydhrms"
+    MYSQL_PASSWORD: str = "Spydhrms@2026"
+    MYSQL_DB: str = "u861150102_hrms"
+    MYSQL_SCHEMA: str = "u861150102_hrms"
     MYSQL_CHARSET: str = "utf8mb4"
     MYSQL_COLLATION: str = "utf8mb4_unicode_ci"
 
@@ -529,10 +540,10 @@ class Settings(BaseSettings):
         "http://172.22.48.1:5174",
         "http://127.0.0.1:5173", 
         "http://127.0.0.1:5174",
-        "https://www.hrms.spydtech.com", 
+        "https://www.rubichr.com", 
         "https://hrms.spydtech.com",
-        "https://www.api.hrms.spydtech.com", 
-        "https://api.hrms.spydtech.com",
+        "https://rubichr.com", 
+        "https://api.rubichr.com",
     ]
 
 
@@ -568,7 +579,8 @@ class Settings(BaseSettings):
     LINKEDIN_AUTHOR_URN: str | None = None
     TWITTER_BEARER_TOKEN: str | None = None
 
-    PUBLIC_CAREERS_URL: str = "http://localhost:5173/careers"
+    //PUBLIC_CAREERS_URL: str = "http://localhost:5173/careers"
+  PUBLIC_CAREERS_URL: str = "https://api.rubichr.com/careers"
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
