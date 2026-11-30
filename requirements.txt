@@ -13,7 +13,7 @@ alembic
 psycopg2-binary
 sqlalchemy[asyncio]
 greenlet
-PyJWT
+PyJWT>=2.8
 pydantic-settings
 aiomysql
 httpx
