@@ -534,7 +534,7 @@ __all__ = [
     "PaySlipSetting", "Payslip", "Settlement",
     "Compensation", "CompensationKind", "CompensationLine", "PaymentMethod",
     "DeclarationStatus", "ITDeclaration", "ITReturnRequest",
-    "ChatGroup", "ChatGroupMember", "CallLog",
+    "ChatGroup", "ChatGroupMember", "CallLog", "ChatMessage", "ChatPresence",
     "Post", "PostLike", "PostComment",
     "CompanyInformation",
     "Notification", "NotificationType",

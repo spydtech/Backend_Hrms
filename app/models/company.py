@@ -182,3 +182,10 @@ class Company(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+    subscription: Mapped["CompanySubscription | None"] = relationship(
+        "CompanySubscription",
+        primaryjoin="Company.id == foreign(CompanySubscription.company_id)",
+        uselist=False,
+        viewonly=True,
+    )

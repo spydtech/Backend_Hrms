@@ -100,6 +100,30 @@ async def test_suspended_module_service_blocks_tenant_api_access():
         )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("services", ['["core_hr", "projects"]', "core_hr, projects"])
+async def test_service_access_accepts_legacy_string_formats(services):
+    session = FakeSession([ScalarResult(SimpleNamespace(selected_services=services))])
+
+    await require_service("projects")(
+        session,
+        SimpleNamespace(role=UserRole.employee),
+        SimpleNamespace(id=9),
+    )
+
+
+@pytest.mark.asyncio
+async def test_service_access_does_not_match_partial_legacy_names():
+    session = FakeSession([ScalarResult(SimpleNamespace(selected_services="projects_extra"))])
+
+    with pytest.raises(ForbiddenError):
+        await require_service("projects")(
+            session,
+            SimpleNamespace(role=UserRole.employee),
+            SimpleNamespace(id=9),
+        )
+
+
 def test_module_access_table_is_registered_for_startup_creation():
     assert "company_module_access" in Base.metadata.tables
 

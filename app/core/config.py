@@ -11,14 +11,12 @@
 #     DEBUG: bool = True
 #     API_V1_PREFIX: str = "/api/v1"
 
-#     SECRET_KEY: str = "change-me-in-production"
 #     ALGORITHM: str = "HS256"
 #     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 1 day
 
 #     MYSQL_HOST: str = "localhost"
 #     MYSQL_PORT: int = 3306
 #     MYSQL_USER: str = "root"
-#     MYSQL_PASSWORD: str = "root"
 #     MYSQL_DB: str = "app"
 
 #     CORS_ORIGINS: list[str] = [
@@ -69,7 +67,6 @@
 #     DEBUG: bool = True
 #     API_V1_PREFIX: str = "/api/v1"
 
-#     SECRET_KEY: str = "change-me-in-production"
 #     ALGORITHM: str = "HS256"
 #     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
 
@@ -141,7 +138,6 @@
 #     DEBUG: bool = True
 #     API_V1_PREFIX: str = "/api/v1"
 
-#     SECRET_KEY: str = "change-me-in-production"
 #     ALGORITHM: str = "HS256"
 #     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
 
@@ -229,7 +225,6 @@
 #     DEBUG: bool = False
 #     API_V1_PREFIX: str = "/api/v1"
 
-#     SECRET_KEY: str = "change-me-in-production"
 #     ALGORITHM: str = "HS256"
 #     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
 
@@ -311,7 +306,6 @@
 #     DEBUG: bool = False
 #     API_V1_PREFIX: str = "/api/v1"
 
-#     SECRET_KEY: str = "change-me-in-production"
 #     ALGORITHM: str = "HS256"
 #     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
 
@@ -324,7 +318,6 @@
 #     MYSQL_HOST: str = "localhost"
 #     MYSQL_PORT: int = 3306
 #     MYSQL_USER: str = "root"
-#     MYSQL_PASSWORD: str = "root"
 #     MYSQL_DB: str = "app"
 #     MYSQL_SCHEMA: str = "app"
 #     MYSQL_CHARSET: str = "utf8mb4"
@@ -345,7 +338,6 @@
 
 #     SUPER_ADMIN_NAME: str = "Super Admin"
 #     SUPER_ADMIN_EMAIL: str = "admin@spyd-tech.com"
-#     SUPER_ADMIN_PASSWORD: str = "Spydtech@2026"
 
 #     @field_validator("CORS_ORIGINS", mode="before")
 #     @classmethod
@@ -403,14 +395,12 @@
 #     DEBUG: bool = False
 #     API_V1_PREFIX: str = "/api/v1"
 
-#     SECRET_KEY: str = "change-me-in-production"
 #     ALGORITHM: str = "HS256"
 #     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
 
 #     MYSQL_HOST: str = "localhost"
 #     MYSQL_PORT: int = 3306
 #     MYSQL_USER: str = "root"
-#     MYSQL_PASSWORD: str = "root"
 #     MYSQL_DB: str = "app"
 #     MYSQL_SCHEMA: str = "app"
 #     MYSQL_CHARSET: str = "utf8mb4"
@@ -425,7 +415,6 @@
 
 #     SUPER_ADMIN_NAME: str = "Super Admin"
 #     SUPER_ADMIN_EMAIL: str = "admin@spyd-tech.com"
-#     SUPER_ADMIN_PASSWORD: str = "Spydtech@2026"
 
 #     # ---- AI (Gemini) ----
 #     GEMINI_API_KEY: str | None = None
@@ -507,14 +496,14 @@ class Settings(BaseSettings):
     DEBUG: bool = False
     API_V1_PREFIX: str = "/api/v1"
 
-    SECRET_KEY: str = "change-me-in-production"
+    SECRET_KEY: str
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
 
     MYSQL_HOST: str = "localhost"
     MYSQL_PORT: int = 3306
     MYSQL_USER: str = "root"
-    MYSQL_PASSWORD: str = "root"
+    MYSQL_PASSWORD: str
     MYSQL_DB: str = "RUBICHRMS"
     MYSQL_SCHEMA: str = "RUBICHRMS"
     MYSQL_CHARSET: str = "utf8mb4"
@@ -535,12 +524,15 @@ class Settings(BaseSettings):
         "https://hrms.spydtech.com",
         "https://www.api.hrms.spydtech.com", 
         "https://api.hrms.spydtech.com",
+        "https://www.rubichr.com",
+        "https://rubichr.com",
+        "https://api.rubichr.com",
     ]
 
 
     SUPER_ADMIN_NAME: str = "Super Admin"
     SUPER_ADMIN_EMAIL: str = "admin@spyd-tech.com"
-    SUPER_ADMIN_PASSWORD: str = "Spydtech@2026"
+    SUPER_ADMIN_PASSWORD: str
     
     
     # ---- Razorpay Integration ----
@@ -638,7 +630,6 @@ settings = get_settings()
 #     DEBUG: bool = False
 #     API_V1_PREFIX: str = "/api/v1"
 
-#     SECRET_KEY: str = "change-me-in-production"
 #     ALGORITHM: str = "HS256"
 #     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
 
@@ -667,7 +658,6 @@ settings = get_settings()
 
 #     SUPER_ADMIN_NAME: str = "Super Admin"
 #     SUPER_ADMIN_EMAIL: str = "admin@spyd-tech.com"
-#     SUPER_ADMIN_PASSWORD: str = "Spydtech@2026"
 
 #     # ---- AI (Gemini) ----
 #     GEMINI_API_KEY: str | None = None

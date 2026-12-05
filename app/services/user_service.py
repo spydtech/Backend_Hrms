@@ -565,4 +565,4 @@ class UserService:
             return await self.repo.list_by_company(
                 company_id, offset=offset, limit=limit
             )
-        return await self.repo.list(offset=offset, limit=limit)
+        return await self.repo.list_all(offset=offset, limit=limit)

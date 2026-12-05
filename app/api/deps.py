@@ -265,6 +265,7 @@
 
 
 # app/api/deps.py
+import json
 from typing import Annotated
 
 import jwt
@@ -306,7 +307,7 @@ async def _user_from_credentials(
     try:
         payload = decode_access_token(credentials.credentials)
         user_id = int(payload["sub"])
-    except (jwt.PyJWTError, KeyError, ValueError):
+    except (jwt.PyJWTError, KeyError, ValueError, TypeError):
         return None
     return await service.repo.get(user_id)
 
@@ -482,7 +483,15 @@ async def company_has_active_service(
         .limit(1)
     )
     subscription = result.scalar_one_or_none()
-    return bool(subscription and service_code in (subscription.selected_services or []))
+    if not subscription:
+        return False
+    services = subscription.selected_services or []
+    if isinstance(services, str):
+        try:
+            services = json.loads(services)
+        except json.JSONDecodeError:
+            services = [item.strip() for item in services.split(",")]
+    return isinstance(services, list) and service_code in services
 
 
 def require_service(service_code: str):

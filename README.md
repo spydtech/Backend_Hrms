@@ -4,12 +4,16 @@
 
 uvicorn app.main:app --reload
 
+Set `SECRET_KEY`, `MYSQL_PASSWORD`, and `SUPER_ADMIN_PASSWORD` in the
+environment or an untracked `.env` file before starting the backend.
+
 ## HRMS features
 
 - Theme preferences are stored per authenticated user and theme scope.
 - Attendance records are created at punch-in and completed at punch-out. Payroll uses attendance and approved leave data; review the configured company work schedule and holiday data before enabling deductions.
 - Employee payslips include the employee identity, actual payroll component breakdown, current salary-bank details, and company branding returned by the company settings API. Employees manage their own bank account details; HR can view the company-scoped bank account directory, including employees who have not provided details yet.
 - Employee location sharing is opt-in. The browser samples location immediately and hourly only while the employee is punched in and the attendance page is open. Punch-out or opting out removes the current location and any unpublished location events. HR sees locations updated within 75 minutes; older samples are deleted and no location history is exposed by the app.
+- Payroll uses the newer component, employee-salary, adjustment, preview and finalize APIs. The older allowance, deduction, form, settlement and run-completion endpoints are not available.
 - To publish opted-in location events, configure `KAFKA_BOOTSTRAP_SERVERS` in the backend environment (for example `localhost:9092`). `KAFKA_LOCATION_TOPIC` defaults to `hrms.employee-locations`. Without a broker setting, the live map can still use the current-position database record, but Kafka event delivery is disabled. Configure broker ACLs and short topic retention for the location topic; the application does not create Kafka topics.
 - HR can create draft performance reviews and publish them for employees to view. Complaint management reuses company-scoped tickets with the `Complaint` category.
 
