@@ -28,6 +28,7 @@ class BankAccountRead(BaseModel):
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
     id: int | None = None
+    userId: int | None = None
     employeeId: str | None = Field(default=None, validation_alias="employee_id")
     employeeName: str | None = Field(default=None, validation_alias="employee_name")
     accountHolderName: str | None = Field(default=None, validation_alias="account_holder_name")

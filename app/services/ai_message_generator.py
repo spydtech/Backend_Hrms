@@ -121,12 +121,17 @@ async def gemini_complete(prompt: str, temperature: float = 0.6) -> str:
     # Try SDK first
     try:
         from google import genai  # type: ignore
+        from google.genai import types
         import asyncio
 
         def _sync():
             client = genai.Client(api_key=settings.GEMINI_API_KEY)
             resp = client.models.generate_content(
                 model=settings.GEMINI_MODEL, contents=prompt,
+                config=types.GenerateContentConfig(
+                    temperature=temperature,
+                    max_output_tokens=500,
+                ),
             )
             return (getattr(resp, "text", "") or "").strip()
 

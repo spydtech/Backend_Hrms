@@ -67,6 +67,11 @@ async def _send(to_email: str, subject: str, body: str) -> dict:
         return {"sent": False, "error": str(exc)}
 
 
+async def send_billing_notice(to_email: str, subject: str, body: str) -> dict:
+    """Deliver an account billing notice when outbound SMTP is configured."""
+    return await _send(to_email, subject, body)
+
+
 # ─────────────── Public senders (called from services / endpoints) ───────────────
 async def send_application_received(candidate, job) -> dict:
     try:

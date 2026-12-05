@@ -5,6 +5,8 @@ requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
     "google-genai>=1.0.0",
+    "pypdf>=5.0",
+    "qdrant-client>=1.13",
     "uvicorn[standard]>=0.32",
     "sqlalchemy[asyncio]>=2.0",
     "aiomysql>=0.2.0",
