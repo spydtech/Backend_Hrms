@@ -1,8 +1,16 @@
 # Backend_Hrms
-# To run the backend commands
-.venv\Scripts\activate.bat
+Use Python 3.11 or newer. From the backend project directory, create a virtual
+environment and install the dependencies before starting the server:
 
-uvicorn app.main:app --reload
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+```
+
+On Linux, use the virtual environment's `bin/python` in place of
+`.\.venv\Scripts\python.exe`. Use the same environment for installation and
+running the application.
 
 Set `SECRET_KEY`, `MYSQL_PASSWORD`, and `SUPER_ADMIN_PASSWORD` in the
 environment or an untracked `.env` file before starting the backend.
