@@ -547,7 +547,8 @@ class Settings(BaseSettings):
     ENABLE_RAG_ASSISTANT: bool = True
     GEMINI_EMBEDDING_MODEL: str = "gemini-embedding-001"
     GEMINI_EMBEDDING_DIMENSION: int = 768
-    QDRANT_URL: str = "http://localhost:6333"
+    # QDRANT_URL: str = "http://localhost:6333"
+    QDRANT_URL: str = "http://rubichr.com:6333"
     QDRANT_API_KEY: str | None = None
     QDRANT_COLLECTION: str = "hrms_company_documents"
     RAG_RETRIEVAL_LIMIT: int = 6
@@ -570,7 +571,8 @@ class Settings(BaseSettings):
     LINKEDIN_AUTHOR_URN: str | None = None
     TWITTER_BEARER_TOKEN: str | None = None
 
-    PUBLIC_CAREERS_URL: str = "http://localhost:5173/careers"
+    # PUBLIC_CAREERS_URL: str = "http://localhost:5173/careers"
+    PUBLIC_CAREERS_URL: str = "https://www.rubichr.com/careers"
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
