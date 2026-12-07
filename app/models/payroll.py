@@ -1391,3 +1391,27 @@ class PayrollActivity(Base, CompanyScopedMixin):
         foreign_keys=[user_id],
         lazy="selectin",
     )
+
+
+# ─────────────────────────────────────────────────────────────
+# Employee PF / UAN account (HR-entered, not an EPFO balance)
+# ─────────────────────────────────────────────────────────────
+class EmployeePFAccount(Base, CompanyScopedMixin):
+    __tablename__ = "employee_pf_accounts"
+    __table_args__ = (
+        UniqueConstraint("company_id", "user_id", name="uq_pf_account_company_user"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        BIGINT(unsigned=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    uan: Mapped[Optional[str]] = mapped_column(String(12), nullable=True)
+    pf_account_number: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    opening_balance: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=0)
+    opening_balance_as_of: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now(), nullable=False,
+    )

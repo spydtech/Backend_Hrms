@@ -107,7 +107,7 @@ from app.api.v1.endpoints import (
     roles,           # ✅ NEW
     hr,              # ✅ NEW
     ai_assistant,
-    teams, tickets, users, payments, org, company_settings,timesheet,todos, assets 
+    teams, tickets, users, payments, org, company_settings,timesheet,todos, assets, support, appreciation
 )
 
 
@@ -155,3 +155,5 @@ api_router.include_router(company_settings.router)
 api_router.include_router(timesheet.router) 
 api_router.include_router(todos.router) 
 api_router.include_router(assets.router)
+api_router.include_router(support.router)
+api_router.include_router(appreciation.router)

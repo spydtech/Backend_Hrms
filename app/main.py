@@ -1172,6 +1172,8 @@ def _add_cors(app: FastAPI) -> list[str]:
         "http://localhost:5174",
         "http://127.0.0.1:5173",
         "http://127.0.0.1:5174",
+        "https://localhost",
+        "https://www.rubichr.com",
     ):
         if origin not in origins:
             origins.append(origin)

@@ -175,7 +175,13 @@ from app.schemas.document import DocumentRead
 
 router = APIRouter(prefix="/aadhar", tags=["documents"])
 
-HR_ROLES = (UserRole.super_admin, UserRole.hr_admin, UserRole.admin)
+HR_ROLES = (
+    UserRole.super_admin,
+    UserRole.company_admin,
+    UserRole.hr_admin,
+    UserRole.hr,
+    UserRole.admin,
+)
 
 UPLOAD_DIR = Path("uploads/documents")
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)

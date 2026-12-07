@@ -826,6 +826,17 @@ async def create_employee_type(payload: EmployeeTypeCreate, session: DbSession, 
     _require_manage(user)
     new_type = EmployeeType(company_id=company.id, name=payload.name)
     session.add(new_type)
+    await session.flush()
+    await log_activity(
+        session,
+        company_id=company.id,
+        user_id=user.id,
+        action="employee_type.created",
+        entity_type="employee_type",
+        entity_id=new_type.id,
+        title="Employee type created",
+        description=f"Created employee type {new_type.name}",
+    )
     await session.commit()
     await session.refresh(new_type)
     return new_type
@@ -838,6 +849,16 @@ async def toggle_employee_type(type_id: int, session: DbSession, user: CurrentUs
     if not emp_type:
         raise NotFoundError("Employee type not found")
     emp_type.is_active = not emp_type.is_active
+    await log_activity(
+        session,
+        company_id=company.id,
+        user_id=user.id,
+        action="employee_type.toggled",
+        entity_type="employee_type",
+        entity_id=emp_type.id,
+        title="Employee type updated",
+        description=f"{emp_type.name} was {'activated' if emp_type.is_active else 'deactivated'}",
+    )
     await session.commit()
     await session.refresh(emp_type)
     return emp_type
@@ -862,8 +883,20 @@ async def update_id_card_settings(payload: IDCardSettingUpdate, session: DbSessi
     if not settings:
         settings = IDCardSetting(company_id=company.id)
         session.add(settings)
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    changes = payload.model_dump(exclude_unset=True)
+    for field, value in changes.items():
         setattr(settings, field, value)
+    await session.flush()
+    await log_activity(
+        session,
+        company_id=company.id,
+        user_id=user.id,
+        action="id_card.updated",
+        entity_type="id_card_setting",
+        entity_id=settings.id,
+        title="ID card settings updated",
+        description="Updated: " + (", ".join(sorted(changes)) or "no fields"),
+    )
     await session.commit()
     await session.refresh(settings)
     return settings

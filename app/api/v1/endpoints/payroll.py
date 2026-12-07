@@ -3187,7 +3187,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import CurrentCompany, CurrentUser, DbSession, require_service
@@ -3196,10 +3196,11 @@ from app.models.employee_org import EmployeeOrg
 from app.models.payroll import (
     EmployeeSalary, LoanAdvance, PayrollActivity, PayrollAdjustment,
     PayrollBatch, PayrollBatchMember, PayrollRun, PayrollSettings,
-    PaySlipSetting, Payslip, SalaryComponent,
+    PaySlipSetting, Payslip, SalaryComponent, EmployeePFAccount,
 )
 from app.models.user import User, UserRole
 from app.schemas.payroll import (
+    PFAccountRead, PFAccountUpsert,
     AdjustmentCreate, AdjustmentRead, BatchCreate, BatchRead, BatchUpdate,
     ComponentCreate, ComponentRead, ComponentUpdate,
     EmployeeSalaryRead, EmployeeSalaryUpsert,
@@ -3215,7 +3216,10 @@ router = APIRouter(
     dependencies=[Depends(require_service("payroll"))],
 )
 
-HR_ROLES = (UserRole.super_admin, UserRole.hr_admin, UserRole.admin)
+HR_ROLES = (
+    UserRole.super_admin, UserRole.company_admin, UserRole.hr_admin,
+    UserRole.hr, UserRole.admin,
+)
 
 
 def _is_hr(u) -> bool:
@@ -3249,9 +3253,25 @@ async def _with_employee_org_details(payslips, session, company_id: int):
     )
     org_by_user_id = {org.user_id: org for org in result.scalars().all()}
 
+    pf_rows = await session.execute(
+        select(EmployeePFAccount).where(
+            EmployeePFAccount.company_id == company_id,
+            EmployeePFAccount.user_id.in_(user_ids),
+        )
+    )
+    pf_by_user_id = {a.user_id: a for a in pf_rows.scalars().all()}
+
     enriched = []
     for payslip in payslips:
         response = PayslipRead.model_validate(payslip)
+        pf = pf_by_user_id.get(payslip.user_id)
+        if response.user and pf:
+            response = response.model_copy(update={
+                "user": response.user.model_copy(update={
+                    "uan": pf.uan,
+                    "pf_account_number": pf.pf_account_number,
+                }),
+            })
         org = org_by_user_id.get(payslip.user_id)
         if response.user and org:
             response = response.model_copy(update={
@@ -3798,6 +3818,107 @@ async def list_run_payslips(
     return await _with_employee_org_details(
         res.scalars().all(), session, company.id
     )
+
+
+# ─────────────────────────── PF / UAN accounts ───────────────────
+async def _pf_rows(session, company_id: int, user_ids: list[int] | None = None):
+    users_stmt = select(User).where(User.company_id == company_id).order_by(User.name)
+    if user_ids is not None:
+        users_stmt = users_stmt.where(User.id.in_(user_ids))
+    users = (await session.execute(users_stmt)).scalars().all()
+    ids = [u.id for u in users]
+    if not ids:
+        return []
+
+    accounts = {
+        a.user_id: a for a in (await session.execute(
+            select(EmployeePFAccount).where(
+                EmployeePFAccount.company_id == company_id,
+                EmployeePFAccount.user_id.in_(ids),
+            )
+        )).scalars().all()
+    }
+    totals = {
+        r.user_id: r for r in (await session.execute(
+            select(
+                Payslip.user_id,
+                func.coalesce(func.sum(Payslip.pf_employee), 0).label("emp"),
+                func.coalesce(func.sum(Payslip.pf_employer), 0).label("er"),
+            )
+            .where(
+                Payslip.company_id == company_id,
+                Payslip.user_id.in_(ids),
+                Payslip.status.in_(("Finalized", "Paid")),
+            )
+            .group_by(Payslip.user_id)
+        )).all()
+    }
+
+    rows = []
+    for u in users:
+        acc = accounts.get(u.id)
+        tot = totals.get(u.id)
+        emp = float(tot.emp) if tot else 0.0
+        er = float(tot.er) if tot else 0.0
+        opening = float(acc.opening_balance or 0) if acc else 0.0
+        rows.append(PFAccountRead(
+            user_id=u.id, name=u.name, employee_id=u.employee_id,
+            uan=acc.uan if acc else None,
+            pf_account_number=acc.pf_account_number if acc else None,
+            opening_balance=opening,
+            opening_balance_as_of=acc.opening_balance_as_of if acc else None,
+            employee_contribution=round(emp, 2),
+            employer_contribution=round(er, 2),
+            total_balance=round(opening + emp + er, 2),
+        ))
+    return rows
+
+
+@router.get("/pf-accounts", response_model=list[PFAccountRead])
+async def list_pf_accounts(
+    session: DbSession, current_user: CurrentUser, company: CurrentCompany,
+):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR")
+    return await _pf_rows(session, company.id)
+
+
+@router.get("/pf-accounts/me", response_model=PFAccountRead | None)
+async def my_pf_account(
+    session: DbSession, current_user: CurrentUser, company: CurrentCompany,
+):
+    rows = await _pf_rows(session, company.id, [current_user.id])
+    return rows[0] if rows else None
+
+
+@router.put("/pf-accounts/{user_id}", response_model=PFAccountRead)
+async def upsert_pf_account(
+    user_id: int, payload: PFAccountUpsert,
+    session: DbSession, current_user: CurrentUser, company: CurrentCompany,
+):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR")
+    target = await session.get(User, user_id)
+    if not target or target.company_id != company.id:
+        raise NotFoundError("Employee not found")
+
+    acc = (await session.execute(
+        select(EmployeePFAccount).where(
+            EmployeePFAccount.company_id == company.id,
+            EmployeePFAccount.user_id == user_id,
+        )
+    )).scalar_one_or_none()
+    if not acc:
+        acc = EmployeePFAccount(company_id=company.id, user_id=user_id)
+        session.add(acc)
+    acc.uan = payload.uan
+    acc.pf_account_number = payload.pf_account_number
+    acc.opening_balance = Decimal(str(payload.opening_balance))
+    acc.opening_balance_as_of = payload.opening_balance_as_of
+    _log(session, current_user, company.id, "pf_account.saved",
+         f"Updated PF/UAN details for {target.name}", "pf_account", user_id)
+    await session.commit()
+    return (await _pf_rows(session, company.id, [user_id]))[0]
 
 
 # ─────────────────────────── Payslips ────────────────────────────

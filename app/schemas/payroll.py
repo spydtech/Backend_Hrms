@@ -863,6 +863,46 @@ class PayslipEmployeeRead(ORM):
     designation: Optional[str] = None
     department: Optional[str] = None
     pan_number: Optional[str] = None
+    uan: Optional[str] = None
+    pf_account_number: Optional[str] = None
+
+
+class PFAccountUpsert(BaseModel):
+    uan: Optional[str] = None
+    pf_account_number: Optional[str] = None
+    opening_balance: float = Field(default=0, ge=0)
+    opening_balance_as_of: Optional[date] = None
+
+    @field_validator("uan")
+    @classmethod
+    def _uan(cls, v):
+        v = (v or "").strip()
+        if not v:
+            return None
+        if not (v.isdigit() and len(v) == 12):
+            raise ValueError("UAN must be exactly 12 digits")
+        return v
+
+    @field_validator("pf_account_number")
+    @classmethod
+    def _pf_no(cls, v):
+        v = (v or "").strip()
+        if len(v) > 40:
+            raise ValueError("PF account number is too long")
+        return v or None
+
+
+class PFAccountRead(BaseModel):
+    user_id: int
+    name: str
+    employee_id: Optional[str] = None
+    uan: Optional[str] = None
+    pf_account_number: Optional[str] = None
+    opening_balance: float = 0
+    opening_balance_as_of: Optional[date] = None
+    employee_contribution: float = 0
+    employer_contribution: float = 0
+    total_balance: float = 0
 
 
 class PayslipRead(ORM):

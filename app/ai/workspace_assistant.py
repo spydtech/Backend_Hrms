@@ -9,6 +9,7 @@ from app.models.attendance import Attendance
 from app.models.holiday import Holiday
 from app.models.leave import LeaveApplication, LeaveType
 from app.models.payroll import PayrollRun, Payslip
+from app.models.support import SupportTicket
 from app.models.todo import Todo
 from app.models.user import User, UserRole
 from app.services.leave_service import compute_balance
@@ -42,6 +43,13 @@ _ALIASES = {
     "request_module": {
         "how do i request a module", "how to request a module",
         "how can i request a module",
+    },
+    "support_tickets": {
+        "support tickets", "show support tickets", "support ticket status",
+        "show support ticket status", "my support tickets",
+    },
+    "create_support_ticket": {
+        "create support ticket", "how do i create a support ticket",
     },
     "help": {"help", "what can you do", "what can you help with"},
 }
@@ -86,6 +94,28 @@ async def answer_workspace_question(
             "Company administrators can open Account Details > Addons and request "
             "a module. A Super Admin reviews the request; this assistant cannot approve it."
         )
+    elif intent in {"support_tickets", "create_support_ticket"}:
+        if user.role not in {UserRole.admin, UserRole.company_admin, UserRole.hr_admin}:
+            answer = "Only company administrators and HR administrators can view support tickets."
+        elif intent == "create_support_ticket":
+            answer = (
+                "To prepare a ticket, type: Create support ticket: subject | description. "
+                "Review the draft and confirm before it is submitted. The default category is "
+                "service issue and the priority is medium."
+            )
+        else:
+            rows = (await session.execute(
+                select(SupportTicket.id, SupportTicket.subject, SupportTicket.status)
+                .where(SupportTicket.company_id == company_id)
+                .order_by(SupportTicket.id.desc())
+                .limit(5)
+            )).all()
+            answer = (
+                "Your company's five most recent support tickets:\n"
+                + "\n".join(f"- #{ticket_id} {subject}: {status}" for ticket_id, subject, status in rows)
+                + "\nOpen Support in the sidebar to reply or submit a ticket."
+                if rows else "No support tickets were found for your company. Open Support to submit one."
+            )
     elif intent == "leave":
         rows = (await session.execute(
             select(
