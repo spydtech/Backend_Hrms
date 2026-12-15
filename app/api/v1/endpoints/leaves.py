@@ -1282,6 +1282,7 @@ from fastapi import APIRouter, status
 from sqlalchemy import select
 
 from app.models.notification import NotificationType
+from app.models.holiday import Holiday
 from app.services.notification_service import (
     notify_user,
     notify_role,
@@ -1307,7 +1308,7 @@ from app.services.leave_service import (
 )
 
 router = APIRouter(prefix="/leaves", tags=["leaves"])
-HR_ROLES = (UserRole.super_admin, UserRole.hr_admin, UserRole.admin)
+HR_ROLES = (UserRole.super_admin, UserRole.company_admin, UserRole.hr_admin, UserRole.admin, UserRole.hr)
 
 
 def _is_hr(user: User) -> bool:
@@ -1413,6 +1414,12 @@ async def apply_leave(
 ):
     if payload.to_date < payload.from_date:
         raise ConflictError("End date cannot be before start date")
+    if payload.from_date.year != payload.to_date.year:
+        raise ConflictError("Submit separate leave requests for each calendar year")
+
+    await session.execute(
+        select(User.id).where(User.id == current_user.id, User.company_id == company.id).with_for_update()
+    )
 
     # ✅ Fetch leave type first so day-count respects weekends/holidays config
     type_res = await session.execute(
@@ -1428,8 +1435,17 @@ async def apply_leave(
         )
 
     # ✅ Policy-aware day count (excludes weekends/holidays if configured)
+    holiday_res = await session.execute(
+        select(Holiday.date).where(
+            Holiday.company_id == company.id,
+            Holiday.is_active.is_(True),
+            Holiday.date >= payload.from_date,
+            Holiday.date <= payload.to_date,
+        )
+    )
     total_days = _days_between(
-        payload.from_date, payload.to_date, leave_type=leave_type
+        payload.from_date, payload.to_date, leave_type=leave_type,
+        holidays=set(holiday_res.scalars().all()),
     )
     if total_days <= 0:
         raise ConflictError(
@@ -1466,6 +1482,11 @@ async def apply_leave(
             f"{leave_type.continuous_leaves_allowed} continuous day(s)"
         )
 
+    if leave_type.max_leaves_per_month and (
+        payload.from_date.year, payload.from_date.month
+    ) != (payload.to_date.year, payload.to_date.month):
+        raise ConflictError("Submit separate leave requests for each month when a monthly limit applies")
+
     # ---- Overlap check (company-scoped) ----
     overlap_res = await session.execute(
         select(LeaveApplication).where(
@@ -1474,7 +1495,7 @@ async def apply_leave(
             LeaveApplication.status.in_([LeaveStatus.pending, LeaveStatus.approved]),
             LeaveApplication.from_date <= payload.to_date,
             LeaveApplication.to_date >= payload.from_date,
-        )
+        ).with_for_update()
     )
     if overlap_res.scalars().first():
         raise ConflictError(
@@ -1494,11 +1515,16 @@ async def apply_leave(
             LeaveApplication.company_id == company.id,
             LeaveApplication.leave_type == payload.leave_type,
             LeaveApplication.status.in_([LeaveStatus.pending, LeaveStatus.approved]),
-            LeaveApplication.from_date >= month_start,
+            LeaveApplication.to_date >= month_start,
             LeaveApplication.from_date < month_end,
-        )
+        ).with_for_update()
     )
-    month_days = sum(float(a.total_days or 0) for a in month_res.scalars().all())
+    month_apps = list(month_res.scalars().all())
+    if leave_type.max_leaves_per_month and any(
+        a.from_date < month_start or a.to_date >= month_end for a in month_apps
+    ):
+        raise ConflictError("An existing leave spans months; contact HR to review the monthly limit")
+    month_days = sum(float(a.total_days or 0) for a in month_apps)
     if (
         leave_type.max_leaves_per_month
         and month_days + total_days > leave_type.max_leaves_per_month
@@ -1514,19 +1540,17 @@ async def apply_leave(
         select(LeaveApplication).where(
             LeaveApplication.user_id == current_user.id,
             LeaveApplication.company_id == company.id,
-        )
+        ).with_for_update()
     )
-    used = 0.0
-    pending = 0.0
-    for a in apps_res.scalars().all():
-        if a.leave_type != payload.leave_type:
-            continue
-        if a.status == LeaveStatus.approved:
-            used += float(a.total_days or 0)
-        elif a.status == LeaveStatus.pending:
-            pending += float(a.total_days or 0)
-
-    available = float(leave_type.leaves_per_year) - used - pending
+    balance_date = today
+    if payload.from_date.year < today.year:
+        balance_date = date(payload.from_date.year, 12, 31)
+    elif payload.from_date.year > today.year:
+        balance_date = date(payload.from_date.year, 1, 1)
+    balance = compute_balance_svc(
+        current_user, list(apps_res.scalars().all()), [leave_type], as_of=balance_date
+    )
+    available = balance[payload.leave_type.value]
     if not leave_type.negative_leaves_allowed and total_days > available:
         raise ConflictError(
             f"Insufficient {leave_type.display_name} balance. "
@@ -1779,7 +1803,7 @@ def _compute_balance(
     Delegates to leave_service.compute_balance which handles:
       - allocation from LeaveType.leaves_per_year (no hardcoded defaults)
       - accrual (LeaveType.accrual_enabled)
-      - carry-forward hook (LeaveType.carry_forward_allowed)
+      - calendar-year accounting
       - negative-leave policy (LeaveType.negative_leaves_allowed)
     """
     data = compute_balance_svc(user, apps, types)

@@ -3,6 +3,7 @@ import asyncio
 import logging
 import smtplib
 from email.mime.multipart import MIMEMultipart
+from email.mime.application import MIMEApplication
 from email.mime.text import MIMEText
 from email.utils import formataddr
 
@@ -16,7 +17,7 @@ def _configured() -> bool:
     return bool(settings.SMTP_HOST and settings.SMTP_USER and settings.SMTP_PASSWORD)
 
 
-def _send_sync(to_email: str, subject: str, body: str) -> dict:
+def _send_sync(to_email: str, subject: str, body: str, attachment: tuple[str, bytes] | None = None) -> dict:
     """
     Blocking SMTP send. MUST be called via asyncio.to_thread — never
     directly from the event loop.
@@ -29,11 +30,12 @@ def _send_sync(to_email: str, subject: str, body: str) -> dict:
         return {"sent": False, "reason": "smtp not configured"}
 
     try:
-        msg = MIMEMultipart("alternative")
+        msg = MIMEMultipart("mixed")
         msg["Subject"] = subject
         msg["From"] = formataddr((settings.SMTP_FROM_NAME, settings.SMTP_FROM_EMAIL))
         msg["To"] = to_email
-        msg.attach(MIMEText(body, "plain"))
+        content = MIMEMultipart("alternative")
+        content.attach(MIMEText(body, "plain"))
 
         html_body = (
             "<div style='font-family:system-ui,Arial,sans-serif;"
@@ -41,7 +43,12 @@ def _send_sync(to_email: str, subject: str, body: str) -> dict:
             + body.replace("&", "&amp;").replace("<", "&lt;").replace("\n", "<br/>")
             + "</div>"
         )
-        msg.attach(MIMEText(html_body, "html"))
+        content.attach(MIMEText(html_body, "html"))
+        msg.attach(content)
+        if attachment:
+            part = MIMEApplication(attachment[1], _subtype="pdf")
+            part.add_header("Content-Disposition", "attachment", filename=attachment[0])
+            msg.attach(part)
 
         with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=15) as s:
             s.ehlo()
@@ -58,10 +65,10 @@ def _send_sync(to_email: str, subject: str, body: str) -> dict:
         return {"sent": False, "error": str(exc)}
 
 
-async def _send(to_email: str, subject: str, body: str) -> dict:
+async def _send(to_email: str, subject: str, body: str, attachment: tuple[str, bytes] | None = None) -> dict:
     """Async wrapper — never blocks the loop, never raises."""
     try:
-        return await asyncio.to_thread(_send_sync, to_email, subject, body)
+        return await asyncio.to_thread(_send_sync, to_email, subject, body, attachment)
     except Exception as exc:
         logger.exception("[email] unexpected failure for %s", to_email)
         return {"sent": False, "error": str(exc)}
@@ -70,6 +77,12 @@ async def _send(to_email: str, subject: str, body: str) -> dict:
 async def send_billing_notice(to_email: str, subject: str, body: str) -> dict:
     """Deliver an account billing notice when outbound SMTP is configured."""
     return await _send(to_email, subject, body)
+
+
+async def send_billing_invoice(to_email: str, number: str, pdf: bytes) -> dict:
+    return await _send(to_email, f"Subscription invoice {number}",
+                       "Please find your subscription invoice attached.",
+                       (f"invoice-{number}.pdf", pdf))
 
 
 # ─────────────── Public senders (called from services / endpoints) ───────────────

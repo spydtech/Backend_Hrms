@@ -266,16 +266,19 @@ class LeaveBalanceRead(BaseModel):
 
     # Per-type breakdown
     casualAllocated: float = 0
+    casualAccrued: float = 0
     casualUsed: float = 0
     casualPending: float = 0
     casualRejected: float = 0
 
     sickAllocated: float = 0
+    sickAccrued: float = 0
     sickUsed: float = 0
     sickPending: float = 0
     sickRejected: float = 0
 
     earnedAllocated: float = 0
+    earnedAccrued: float = 0
     earnedUsed: float = 0
     earnedPending: float = 0
     earnedRejected: float = 0

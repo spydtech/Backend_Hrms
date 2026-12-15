@@ -898,6 +898,7 @@ from app.db.base import Base
 from app.db.session import engine
 from app.exceptions import register_exception_handlers
 import app.models  # noqa: F401
+import app.models.n8n_automation  # noqa: F401
 
 logging.basicConfig(
     level=logging.DEBUG if settings.DEBUG else logging.INFO,
@@ -995,7 +996,7 @@ async def _birthday_loop():
 
 async def _billing_renewal_loop():
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-    from app.jobs.billing_renewal import renew_due_subscriptions
+    from app.api.jobs.billing_renewal import renew_due_subscriptions
 
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     while True:
@@ -1028,6 +1029,25 @@ async def _location_event_loop():
             await asyncio.sleep(LOCATION_EVENT_INTERVAL_SECONDS)
     finally:
         await location_event_publisher.close()
+
+
+async def _n8n_onboarding_loop():
+    import httpx
+    from app.db.session import SessionLocal
+    from app.services.n8n_automation import configured, deliver_one
+
+    async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+        while True:
+            if configured():
+                try:
+                    async with SessionLocal() as session:
+                        if await deliver_one(session, client):
+                            continue
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("n8n onboarding delivery failed")
+            await asyncio.sleep(30)
 
 
 def _build_scheduler():
@@ -1107,6 +1127,7 @@ async def lifespan(_: FastAPI):
         logger.exception("Could not start billing renewal loop: %s", exc)
 
     tasks.append(asyncio.create_task(_location_event_loop()))
+    tasks.append(asyncio.create_task(_n8n_onboarding_loop()))
     if settings.KAFKA_BOOTSTRAP_SERVERS:
         logger.info("Employee location Kafka publisher started")
     else:

@@ -1415,3 +1415,99 @@ class EmployeePFAccount(Base, CompanyScopedMixin):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), onupdate=func.now(), nullable=False,
     )
+
+
+class PFStatutoryRule(Base, CompanyScopedMixin):
+    __tablename__ = "pf_statutory_rules"
+    __table_args__ = (
+        UniqueConstraint("company_id", "effective_from", name="uq_pf_rule_company_start"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
+    effective_from: Mapped[date] = mapped_column(Date, nullable=False)
+    effective_to: Mapped[date] = mapped_column(Date, nullable=False)
+    employee_rate: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    employer_rate: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    eps_rate: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    pf_wage_ceiling: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    eps_wage_ceiling: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    pf_on_actual_basic: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_by_id: Mapped[Optional[int]] = mapped_column(
+        BIGINT(unsigned=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+
+
+class PFMembership(Base, CompanyScopedMixin):
+    __tablename__ = "employee_pf_memberships"
+    __table_args__ = (
+        UniqueConstraint("company_id", "user_id", "effective_from", name="uq_pf_membership_company_user_start"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        BIGINT(unsigned=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    effective_from: Mapped[date] = mapped_column(Date, nullable=False)
+    effective_to: Mapped[date] = mapped_column(Date, nullable=False)
+    pf_applicable: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    eps_applicable: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_by_id: Mapped[Optional[int]] = mapped_column(
+        BIGINT(unsigned=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+
+
+class PFRunAllocation(Base, CompanyScopedMixin):
+    __tablename__ = "pf_run_allocations"
+    __table_args__ = (
+        UniqueConstraint("company_id", "payroll_run_id", "user_id", name="uq_pf_allocation_run_user"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
+    payroll_run_id: Mapped[int] = mapped_column(
+        BIGINT(unsigned=True), ForeignKey("payroll_runs.id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    user_id: Mapped[int] = mapped_column(
+        BIGINT(unsigned=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    rule_id: Mapped[int] = mapped_column(
+        BIGINT(unsigned=True), ForeignKey("pf_statutory_rules.id"), nullable=False,
+    )
+    membership_id: Mapped[int] = mapped_column(
+        BIGINT(unsigned=True), ForeignKey("employee_pf_memberships.id"), nullable=False,
+    )
+    uan: Mapped[Optional[str]] = mapped_column(String(12), nullable=True)
+    pf_wages: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    eps_wages: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    employee_pf: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    employer_epf: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    employer_eps: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+
+
+class EPFOPaymentRecord(Base, CompanyScopedMixin):
+    __tablename__ = "epfo_payment_records"
+    __table_args__ = (
+        Index("ix_epfo_payment_company_reference", "company_id", "challan_reference"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[int] = mapped_column(BIGINT(unsigned=True), primary_key=True, autoincrement=True)
+    wage_month: Mapped[date] = mapped_column(Date, nullable=False)
+    challan_reference: Mapped[str] = mapped_column(String(120), nullable=False)
+    filing_reference: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    paid_on: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="Recorded")
+    created_by_id: Mapped[Optional[int]] = mapped_column(
+        BIGINT(unsigned=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
+    voided_by_id: Mapped[Optional[int]] = mapped_column(
+        BIGINT(unsigned=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
+    )
+    voided_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    void_reason: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)

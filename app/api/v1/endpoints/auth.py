@@ -435,11 +435,12 @@
 from fastapi import APIRouter, status
 from sqlalchemy import select
 
-from app.api.deps import CurrentUser, DbSession, OptionalUser, UserServiceDep
+from app.api.deps import CurrentUser, DbSession, UserServiceDep
 from app.core.security import create_access_token, hash_password, verify_password
 from app.exceptions import UnauthorizedError
 from app.models.user import UserRole 
 from app.models.billing import CompanySubscription
+from app.services.tenant_access import company_billing_state, is_payment_admin
 from app.schemas.common import MessageResponse, SuccessResponse
 from app.schemas.user import (
     LoginResponse,
@@ -474,7 +475,23 @@ async def _enrich(user, session: DbSession = None) -> dict:
         if sub and sub.selected_services:
             active_services = sub.selected_services
 
+    billing_state = {
+        "company_suspended": False,
+        "payment_due": False,
+        "amount_due": 0,
+        "due_since": None,
+        "plan_code": None,
+        "plan_name": None,
+        "subscription_status": None,
+        "can_upgrade": False,
+    }
+    if session and user.company_id and user.role != UserRole.super_admin and user.company:
+        billing_state = await company_billing_state(session, user.company)
+        if not is_payment_admin(user.role):
+            billing_state["can_upgrade"] = False
+
     return {
+        **billing_state,
         "id": user.id,
         "name": full,
         "email": user.email,
@@ -519,7 +536,7 @@ async def _enrich(user, session: DbSession = None) -> dict:
 async def register(
     data: UserRegister,
     service: UserServiceDep,
-    current_user: OptionalUser,
+    current_user: CurrentUser,
     session: DbSession,
 ):
     user = await service.register(data, current_user)

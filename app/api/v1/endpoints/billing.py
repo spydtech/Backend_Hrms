@@ -573,7 +573,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import select
 
@@ -586,8 +587,43 @@ from app.models.billing import (
 from app.schemas.payment import VerifyPaymentRequest
 from app.services.payment_service import PaymentService
 from app.services.razorpay_service import RazorpayService
+from app.services.billing_invoice_document import render_invoice_pdf
+from app.services.google_mailer import send_billing_invoice
+from app.services.tenant_access import is_payment_admin
+from app.models.user import UserRole
 
 router = APIRouter(prefix="/billing", tags=["billing"])
+
+
+async def _invoice_for_delivery(session, user, company, invoice_id):
+    if user.role != UserRole.super_admin and not is_payment_admin(user.role):
+        raise HTTPException(status_code=403, detail="Only billing administrators can access invoices")
+    invoice = await session.get(Invoice, invoice_id)
+    if not invoice or invoice.company_id != company.id:
+        raise NotFoundError("Invoice not found")
+    return invoice
+
+
+@router.get("/invoices/{invoice_id}/download")
+async def download_invoice(invoice_id: int, session: DbSession, user: CurrentUser, company: BillingCompany):
+    invoice = await _invoice_for_delivery(session, user, company, invoice_id)
+    return Response(
+        content=render_invoice_pdf(invoice, company), media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="invoice-{invoice.id}.pdf"',
+                 "Cache-Control": "private, no-store"},
+    )
+
+
+@router.post("/invoices/{invoice_id}/email")
+async def email_invoice(invoice_id: int, session: DbSession, user: CurrentUser, company: BillingCompany):
+    invoice = await _invoice_for_delivery(session, user, company, invoice_id)
+    if not company.billing_email or not company.billing_email.strip():
+        raise HTTPException(status_code=400, detail="Company billing email is not configured")
+    result = await send_billing_invoice(company.billing_email.strip(), invoice.number,
+                                        render_invoice_pdf(invoice, company))
+    if not result.get("sent"):
+        raise HTTPException(status_code=503, detail="Invoice email could not be sent. Check email configuration and server logs.")
+    return {"sent": True, "recipient": company.billing_email.strip()}
 
 
 class CreateOrderIn(BaseModel):

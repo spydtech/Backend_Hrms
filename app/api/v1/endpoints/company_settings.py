@@ -802,6 +802,9 @@ from app.schemas.settings import (
     WorkSchedulePolicyCreate, WorkSchedulePolicyRead
 )
 from app.models.company_location import CompanyLocation
+from app.models.company_inbox_setting import CompanyInboxSetting
+from app.models.company import Company
+from app.models.user import UserRole
 from app.schemas.company_settings import LocationCreate, LocationRead, LogoUpdate
 from app.services.activity_logger import log_activity
 from app.models.audit import ActivityLog
@@ -814,6 +817,38 @@ def _require_manage(user: CurrentUser):
     role_value = user.role.value if hasattr(user.role, "value") else str(user.role)
     if role_value not in MANAGE_ROLES:
         raise ForbiddenError("You do not have permission to manage company settings.")
+
+
+class InboxSettingUpdate(BaseModel):
+    enabled: bool
+
+
+@router.get("/inbox")
+async def get_inbox_setting(session: DbSession, user: CurrentUser, company: CurrentCompany):
+    setting = await session.get(CompanyInboxSetting, company.id)
+    return {"enabled": setting.enabled if setting is not None else True}
+
+
+@router.put("/inbox")
+async def update_inbox_setting(payload: InboxSettingUpdate, session: DbSession, user: CurrentUser, company: CurrentCompany):
+    if user.role not in (UserRole.super_admin, UserRole.company_admin, UserRole.admin, UserRole.hr_admin):
+        raise ForbiddenError("Only company administrators can manage Inbox")
+    await session.execute(select(Company.id).where(Company.id == company.id).with_for_update())
+    setting = (await session.execute(
+        select(CompanyInboxSetting).where(CompanyInboxSetting.company_id == company.id).with_for_update()
+    )).scalar_one_or_none()
+    if setting is None:
+        setting = CompanyInboxSetting(company_id=company.id)
+        session.add(setting)
+    setting.enabled = payload.enabled
+    await log_activity(
+        session, company_id=company.id, user_id=user.id,
+        action="company.inbox_updated", entity_type="company", entity_id=company.id,
+        title="Inbox setting updated",
+        description="Inbox enabled" if payload.enabled else "Inbox disabled",
+    )
+    await session.commit()
+    return {"enabled": payload.enabled}
 
 # ── EMPLOYEE TYPES ──────────────────────────────────────────
 @router.get("/types", response_model=List[EmployeeTypeRead])

@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.config import settings
 from app.exceptions import BadRequestError
 from app.models.billing import (
     CompanySubscription, Invoice, InvoiceStatus, SubscriptionPlan,
@@ -18,11 +19,24 @@ from app.models.notification import Notification
 from app.models.user import User, UserRole
 from app.services.google_mailer import send_billing_notice
 from app.services.invoice_service import InvoiceService
+from app.services.billing_invoice_delivery import deliver_issued_invoice
 
 logger = logging.getLogger(__name__)
 
 GRACE_PERIOD_DAYS = 7
 REMINDER_DAYS = (7, 5, 3, 1)
+
+
+def _add_owner_notice(outgoing: list, company: Company, event: str, ref_id: int) -> None:
+    """Queue a platform-owner email for a tenant payment event."""
+    subject = f"[Payment due] {company.name}: {event}"
+    body = (
+        f"Company: {company.name} (ID {company.id})\n"
+        f"Status: {event}\n"
+        f"Subscription reference: {ref_id}\n\n"
+        "Review the company in the platform owner dashboard."
+    )
+    outgoing.extend((address, subject, body) for address in settings.owner_notification_emails)
 
 
 async def _notify_company_admins(
@@ -79,6 +93,7 @@ async def _notify_company_admins(
 async def renew_due_subscriptions(session_factory: async_sessionmaker[AsyncSession]) -> int:
     processed = 0
     outgoing: list[tuple[str, str, str]] = []
+    issued_invoices = []
     async with session_factory() as session:
         now = datetime.utcnow()
         reminder_window = now + timedelta(days=max(REMINDER_DAYS))
@@ -156,6 +171,9 @@ async def renew_due_subscriptions(session_factory: async_sessionmaker[AsyncSessi
                     (address, "Company subscription suspended", body)
                     for address in addresses
                 )
+                _add_owner_notice(
+                    outgoing, company, "suspended for overdue payment", sub.id
+                )
                 processed += 1
                 logger.warning(
                     "Company %s suspended for overdue subscription %s",
@@ -211,6 +229,7 @@ async def renew_due_subscriptions(session_factory: async_sessionmaker[AsyncSessi
                 )
                 continue
             sub.status = SubscriptionStatus.past_due
+            issued_invoices.append((inv, company))
             sub.next_renewal_at = (inv.due_at or now) + timedelta(days=GRACE_PERIOD_DAYS)
             body = (
                 f"Invoice {inv.number} for {plan.name} is ready. "
@@ -223,6 +242,9 @@ async def renew_due_subscriptions(session_factory: async_sessionmaker[AsyncSessi
                 (address, f"Subscription invoice {inv.number} is due", body)
                 for address in addresses
             )
+            _add_owner_notice(
+                outgoing, company, f"payment is due (invoice {inv.number})", sub.id
+            )
             processed += 1
             logger.info(
                 "Renewal invoice %s created for sub %s (company=%s)",
@@ -230,6 +252,9 @@ async def renew_due_subscriptions(session_factory: async_sessionmaker[AsyncSessi
             )
 
         await session.commit()
+
+    for invoice, company in issued_invoices:
+        await deliver_issued_invoice(invoice, company)
 
     for address, subject, body in outgoing:
         result = await send_billing_notice(address, subject, body)

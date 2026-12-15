@@ -498,6 +498,7 @@ from app.models.company_module_access import CompanyModuleAccess
 from app.models.user import UserRole
 from app.schemas.payment import VerifyPaymentRequest
 from app.services.billing_calculator import BillingCalculator
+from app.services.billing_invoice_delivery import deliver_issued_invoice
 from app.services.invoice_service import InvoiceService
 from app.services.payment_service import PaymentService
 from app.services.platform_service import PlatformService
@@ -713,12 +714,14 @@ async def verify_payment(
 
     company.is_active = True
     await session.commit()
+    invoice_email = await deliver_issued_invoice(invoice, company)
     return {
         "status": "success",
         "subscription_activated": True,
         "payment_id": payload.razorpay_payment_id,
         "invoice_id": invoice.id,
         "invoice_number": invoice.number,
+        "invoice_email": invoice_email,
     }
 
 

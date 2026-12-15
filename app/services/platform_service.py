@@ -3528,6 +3528,7 @@ class PlatformService:
             "title": offer.title,
             "summary": offer.summary,
             "description": offer.description,
+            "destination_url": offer.destination_url,
             "price_per_employee": (
                 float(offer.price_per_employee)
                 if offer.price_per_employee is not None
@@ -3576,8 +3577,8 @@ class PlatformService:
         from app.models.platform_offer import PlatformOffer
 
         category = payload.get("category")
-        if category not in {"promotion", "insurance", "benefit"}:
-            raise BadRequestError("Offer category must be promotion, insurance, or benefit")
+        if category not in {"promotion", "insurance", "benefit", "advertisement"}:
+            raise BadRequestError("Invalid offer category")
         payload["currency"] = (payload.get("currency") or "INR").upper()
         starts_at, ends_at = payload.get("starts_at"), payload.get("ends_at")
         if starts_at and ends_at and ends_at <= starts_at:
@@ -3586,6 +3587,25 @@ class PlatformService:
         self.session.add(offer)
         await self.session.flush()
         return self._offer_dict(offer)
+
+    async def list_offer_responses(self, offer_id: int) -> list[dict]:
+        from app.models.company import Company
+        from app.models.platform_offer import CompanyOfferResponse, PlatformOffer
+
+        if not await self.session.get(PlatformOffer, offer_id):
+            raise NotFoundError("Offer not found")
+        rows = (await self.session.execute(
+            select(CompanyOfferResponse, Company.name, Company.billing_email)
+            .join(Company, Company.id == CompanyOfferResponse.company_id)
+            .where(CompanyOfferResponse.offer_id == offer_id)
+            .order_by(CompanyOfferResponse.responded_at.desc())
+        )).all()
+        return [
+            {"company_id": response.company_id, "company_name": name,
+             "billing_email": email, "status": response.status,
+             "responded_at": response.responded_at}
+            for response, name, email in rows
+        ]
 
     async def update_offer(self, offer_id: int, payload: dict) -> dict:
         from app.exceptions import BadRequestError
@@ -3596,7 +3616,7 @@ class PlatformService:
         if not offer:
             raise NotFoundError("Offer not found")
         if "category" in payload and payload["category"] not in {
-            "promotion", "insurance", "benefit"
+            "promotion", "insurance", "benefit", "advertisement"
         }:
             raise BadRequestError("Invalid offer category")
         starts_at = payload.get("starts_at", offer.starts_at)
@@ -3608,6 +3628,8 @@ class PlatformService:
             for key in ("title", "summary", "category")
         ):
             raise BadRequestError("Title, summary and category cannot be empty")
+        if "is_active" in payload and payload["is_active"] is None:
+            raise BadRequestError("Active status cannot be null")
         if "currency" in payload:
             currency = payload["currency"]
             if not currency or len(currency) != 3 or not currency.isalpha():
@@ -3653,7 +3675,9 @@ class PlatformService:
 
         if status not in {"interested", "dismissed"}:
             raise BadRequestError("Response must be interested or dismissed")
-        offer = await self.session.get(PlatformOffer, offer_id)
+        offer = (await self.session.execute(
+            select(PlatformOffer).where(PlatformOffer.id == offer_id).with_for_update()
+        )).scalar_one_or_none()
         if not offer or not offer.is_active:
             raise NotFoundError("Offer not found or inactive")
         now = datetime.utcnow()
@@ -3667,7 +3691,7 @@ class PlatformService:
                 select(CompanyOfferResponse).where(
                     CompanyOfferResponse.company_id == company_id,
                     CompanyOfferResponse.offer_id == offer_id,
-                )
+                ).with_for_update()
             )
         ).scalar_one_or_none()
         if response is None:

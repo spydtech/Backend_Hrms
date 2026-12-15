@@ -1691,12 +1691,13 @@
 # app/api/v1/endpoints/platform.py
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Literal
 
 from fastapi import APIRouter, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from urllib.parse import urlsplit
 from sqlalchemy import select
 
 from app.api.deps import (
@@ -1719,9 +1720,11 @@ from app.schemas.platform import (
     UpdateCompanyRequest,
     UpdateSubscriptionRequest,
 )
-from app.models.user import UserRole
+from app.models.user import User, UserRole
+from app.core.config import settings
 from app.services.platform_service import PlatformService
 from app.services.payment_service import PaymentService
+from app.services.billing_invoice_delivery import deliver_issued_invoice
 
 router = APIRouter(prefix="/platform", tags=["Platform"])
 
@@ -1766,12 +1769,38 @@ def _require_company_admin(user) -> None:
         raise ForbiddenError("Only company administrators can request modules")
 
 
-class PlatformOfferCreate(BaseModel):
-    category: Literal["promotion", "insurance", "benefit"]
+class OfferFields(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    @field_validator("starts_at", "ends_at", mode="after", check_fields=False)
+    @classmethod
+    def normalize_time(cls, value):
+        if value is not None and value.utcoffset() is not None:
+            return value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value
+
+    @field_validator("destination_url", check_fields=False)
+    @classmethod
+    def validate_destination(cls, value):
+        if value is None:
+            return value
+        try:
+            url = urlsplit(value)
+            if (url.scheme != "https" or not url.hostname or url.username or url.password
+                    or url.port is not None or any(c.isspace() or ord(c) < 32 for c in value)):
+                raise ValueError("invalid URL")
+        except ValueError:
+            raise ValueError("Destination must be an HTTPS URL without credentials or a custom port")
+        return value
+
+
+class PlatformOfferCreate(OfferFields):
+    category: Literal["promotion", "insurance", "benefit", "advertisement"]
     title: str = Field(min_length=2, max_length=150)
     summary: str = Field(min_length=2, max_length=255)
     description: str | None = None
-    price_per_employee: Decimal | None = Field(default=None, ge=0)
+    destination_url: str | None = Field(default=None, min_length=1, max_length=500)
+    price_per_employee: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2, allow_inf_nan=False)
     currency: str = Field(
         default="INR", min_length=3, max_length=3, pattern=r"^[A-Za-z]{3}$"
     )
@@ -1780,12 +1809,13 @@ class PlatformOfferCreate(BaseModel):
     is_active: bool = True
 
 
-class PlatformOfferUpdate(BaseModel):
-    category: Literal["promotion", "insurance", "benefit"] | None = None
+class PlatformOfferUpdate(OfferFields):
+    category: Literal["promotion", "insurance", "benefit", "advertisement"] | None = None
     title: str | None = Field(default=None, min_length=2, max_length=150)
     summary: str | None = Field(default=None, min_length=2, max_length=255)
     description: str | None = None
-    price_per_employee: Decimal | None = Field(default=None, ge=0)
+    destination_url: str | None = Field(default=None, min_length=1, max_length=500)
+    price_per_employee: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2, allow_inf_nan=False)
     currency: str | None = Field(
         default=None, min_length=3, max_length=3, pattern=r"^[A-Za-z]{3}$"
     )
@@ -1905,7 +1935,9 @@ async def generate_company_invoice(
     company_id: int, _: SuperAdmin, svc: PlatformServiceDep, session: DbSession,
 ):
     invoice = await svc.generate_invoice(company_id)
+    company = await session.get(Company, company_id)
     await session.commit()
+    invoice_email = await deliver_issued_invoice(invoice, company)
     return {
         "data": {
             "id": invoice.id,
@@ -1917,6 +1949,7 @@ async def generate_company_invoice(
             "total": float(invoice.total),
             "amount_paid": float(invoice.amount_paid),
             "due_at": invoice.due_at,
+            "invoice_email": invoice_email,
         }
     }
 
@@ -2083,6 +2116,51 @@ async def update_company(
     company = await svc.update_company(company_id, payload.model_dump(exclude_unset=True))
     await session.commit()
     return {"data": {"id": company.id, "name": company.name}}
+
+
+@router.get("/payment-due")
+async def list_payment_due_companies(_: SuperAdmin, session: DbSession):
+    """Companies with unpaid/overdue invoices, past-due subscriptions, or suspended access."""
+    from app.services.tenant_access import company_billing_state
+
+    companies = (await session.execute(select(Company).order_by(Company.id))).scalars().all()
+    items = []
+    for company in companies:
+        state = await company_billing_state(session, company)
+        if state["payment_due"]:
+            items.append({"company_id": company.id, "name": company.name,
+                          "billing_email": company.billing_email,
+                          "is_active": company.is_active, **state})
+    return {"data": {"items": items, "total": len(items)}}
+
+
+async def _set_company_suspension(
+    company_id: int, suspend: bool, session: DbSession, actor: User,
+) -> dict:
+    from app.services.google_mailer import send_billing_notice
+
+    company = await session.get(Company, company_id)
+    if not company:
+        raise NotFoundError("Company not found")
+    company.is_active = not suspend
+    await session.commit()
+    event = "suspended by platform owner" if suspend else "reactivated by platform owner"
+    for address in settings.owner_notification_emails:
+        await send_billing_notice(
+            address, f"[Account] {company.name}: {event}",
+            f"Company {company.name} (ID {company.id}) was {event} by {actor.email}.",
+        )
+    return {"data": {"id": company.id, "name": company.name, "is_active": company.is_active}}
+
+
+@router.post("/companies/{company_id}/suspend")
+async def suspend_company(company_id: int, actor: SuperAdmin, session: DbSession):
+    return await _set_company_suspension(company_id, True, session, actor)
+
+
+@router.post("/companies/{company_id}/activate")
+async def activate_company(company_id: int, actor: SuperAdmin, session: DbSession):
+    return await _set_company_suspension(company_id, False, session, actor)
 
 
 @router.put("/companies/{company_id}/services")
@@ -2401,6 +2479,11 @@ async def update_platform_offer(
     )
     await session.commit()
     return {"data": offer}
+
+
+@router.get("/offers/{offer_id}/responses")
+async def list_offer_responses(offer_id: int, _: SuperAdmin, svc: PlatformServiceDep):
+    return {"data": await svc.list_offer_responses(offer_id)}
 
 
 @router.get("/my-offers")

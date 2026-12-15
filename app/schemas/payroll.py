@@ -637,8 +637,9 @@
 # app/schemas/payroll.py
 from __future__ import annotations
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Optional
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 def _numeric_or_zero(value):
@@ -695,9 +696,9 @@ class PayrollSettingsUpdate(BaseModel):
     include_holidays: Optional[bool] = None
     currency: Optional[str] = None
     pf_enabled: Optional[bool] = None
-    pf_employee_rate: Optional[float] = None
-    pf_employer_rate: Optional[float] = None
-    pf_wage_ceiling: Optional[float] = None
+    pf_employee_rate: Optional[float] = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    pf_employer_rate: Optional[float] = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    pf_wage_ceiling: Optional[float] = Field(default=None, ge=0, le=9999999999.99, allow_inf_nan=False)
     pf_on_actual_basic: Optional[bool] = None
     esi_enabled: Optional[bool] = None
     esi_employee_rate: Optional[float] = None
@@ -712,6 +713,175 @@ class PayrollSettingsUpdate(BaseModel):
     basic_percentage: Optional[int] = None
     lop_enabled: Optional[bool] = None
     rounding_type: Optional[str] = None
+
+    @field_validator("pf_enabled", "pf_employee_rate", "pf_employer_rate", "pf_wage_ceiling", "pf_on_actual_basic")
+    @classmethod
+    def _pf_fields_not_null(cls, value):
+        if value is None:
+            raise ValueError("PF settings cannot be null")
+        return value
+
+
+class PFAllocationPreviewIn(BaseModel):
+    period_start: date
+    period_end: date
+    rule_effective_from: date
+    rule_effective_to: date
+    pf_wages: Decimal = Field(ge=0, le=9999999999.99, allow_inf_nan=False)
+    eps_wages: Decimal = Field(ge=0, le=9999999999.99, allow_inf_nan=False)
+    employee_rate: Decimal = Field(ge=0, le=100, allow_inf_nan=False)
+    employer_rate: Decimal = Field(ge=0, le=100, allow_inf_nan=False)
+    eps_rate: Decimal = Field(ge=0, le=100, allow_inf_nan=False)
+    eps_applicable: bool
+
+    @model_validator(mode="after")
+    def validate_period_and_wages(self):
+        if self.period_end < self.period_start:
+            raise ValueError("Period end must not precede period start")
+        if self.rule_effective_to < self.rule_effective_from:
+            raise ValueError("Rule end must not precede rule start")
+        if not (self.rule_effective_from <= self.period_start <= self.period_end <= self.rule_effective_to):
+            raise ValueError("One rule must cover the entire period; split the calculation at rule changes")
+        if self.eps_wages > self.pf_wages:
+            raise ValueError("EPS wages cannot exceed PF wages")
+        if not self.eps_applicable and self.eps_wages != 0:
+            raise ValueError("EPS wages must be zero when EPS is not applicable")
+        return self
+
+
+class PFAllocationPreviewRead(BaseModel):
+    employee_pf: Decimal
+    employer_total: Decimal
+    employer_epf: Decimal
+    employer_eps: Decimal
+
+
+class PFStatutoryRuleCreate(BaseModel):
+    effective_from: date
+    effective_to: date
+    employee_rate: Decimal = Field(ge=0, le=100, decimal_places=2, allow_inf_nan=False)
+    employer_rate: Decimal = Field(ge=0, le=100, decimal_places=2, allow_inf_nan=False)
+    eps_rate: Decimal = Field(ge=0, le=100, decimal_places=2, allow_inf_nan=False)
+    pf_wage_ceiling: Decimal = Field(ge=0, le=9999999999.99, decimal_places=2, allow_inf_nan=False)
+    eps_wage_ceiling: Decimal = Field(ge=0, le=9999999999.99, decimal_places=2, allow_inf_nan=False)
+    pf_on_actual_basic: bool
+
+    @model_validator(mode="after")
+    def validate_rule(self):
+        if self.effective_to < self.effective_from:
+            raise ValueError("Rule end must not precede rule start")
+        if self.eps_rate > self.employer_rate:
+            raise ValueError("EPS rate cannot exceed the employer rate")
+        return self
+
+
+class PFStatutoryRuleRead(PFStatutoryRuleCreate):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    created_by_id: Optional[int] = None
+    created_at: datetime
+
+
+class PFMembershipCreate(BaseModel):
+    user_id: int = Field(gt=0)
+    effective_from: date
+    effective_to: date
+    pf_applicable: bool
+    eps_applicable: bool
+
+    @model_validator(mode="after")
+    def validate_membership(self):
+        if self.effective_to < self.effective_from:
+            raise ValueError("Membership end must not precede membership start")
+        if self.eps_applicable and not self.pf_applicable:
+            raise ValueError("EPS cannot apply when PF does not apply")
+        return self
+
+
+class PFMembershipRead(PFMembershipCreate):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    created_by_id: Optional[int] = None
+    created_at: datetime
+
+
+class PFRunAllocationRead(ORM):
+    user_id: int
+    rule_id: int
+    membership_id: int
+    uan: Optional[str] = None
+    pf_wages: Decimal
+    eps_wages: Decimal
+    employee_pf: Decimal
+    employer_epf: Decimal
+    employer_eps: Decimal
+
+
+class PFSavedRulePreviewIn(BaseModel):
+    period_start: date
+    period_end: date
+    pf_wages: Decimal = Field(ge=0, le=9999999999.99, allow_inf_nan=False)
+    eps_wages: Decimal = Field(ge=0, le=9999999999.99, allow_inf_nan=False)
+    eps_applicable: bool
+
+    @model_validator(mode="after")
+    def validate_preview(self):
+        if self.period_end < self.period_start:
+            raise ValueError("Period end must not precede period start")
+        if self.eps_wages > self.pf_wages:
+            raise ValueError("EPS wages cannot exceed PF wages")
+        if not self.eps_applicable and self.eps_wages != 0:
+            raise ValueError("EPS wages must be zero when EPS is not applicable")
+        return self
+
+
+class EPFOPaymentCreate(BaseModel):
+    wage_month: date
+    challan_reference: str = Field(min_length=1, max_length=120)
+    filing_reference: Optional[str] = Field(default=None, max_length=120)
+    amount: Decimal = Field(gt=0, le=999999999999.99, decimal_places=2, allow_inf_nan=False)
+    paid_on: date
+
+    @field_validator("challan_reference", "filing_reference")
+    @classmethod
+    def validate_reference(cls, value):
+        if value is None:
+            return None
+        value = value.strip().upper()
+        if not value or not value.isascii() or not all(c.isalnum() or c in "-/" for c in value):
+            raise ValueError("Reference must contain only letters, numbers, hyphens or slashes")
+        return value
+
+    @model_validator(mode="after")
+    def validate_dates(self):
+        if self.wage_month.day != 1:
+            raise ValueError("Wage month must be the first day of the month")
+        if self.paid_on > date.today():
+            raise ValueError("Payment date cannot be in the future")
+        return self
+
+
+class EPFOPaymentVoid(BaseModel):
+    reason: str = Field(min_length=5, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value):
+        value = value.strip()
+        if len(value) < 5:
+            raise ValueError("Void reason must have at least five characters")
+        return value
+
+
+class EPFOPaymentRead(EPFOPaymentCreate):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    status: str
+    created_by_id: Optional[int] = None
+    created_at: datetime
+    voided_by_id: Optional[int] = None
+    voided_at: Optional[datetime] = None
+    void_reason: Optional[str] = None
 
 
 class PaySlipSettingRead(ORM):
@@ -851,10 +1021,18 @@ class RunPreviewIn(BaseModel):
     pay_period_start: date
     pay_period_end: date
     payroll_type: str = "Monthly"
+    use_effective_pf_rules: bool = False
 
 
 class RunCreateIn(RunPreviewIn):
     notes: Optional[str] = None
+    preview_fingerprint: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def require_effective_pf_preview(self):
+        if self.use_effective_pf_rules and not self.preview_fingerprint:
+            raise ValueError("Preview the effective PF calculation before creating the run")
+        return self
 
 
 class PayslipEmployeeRead(ORM):
@@ -870,7 +1048,7 @@ class PayslipEmployeeRead(ORM):
 class PFAccountUpsert(BaseModel):
     uan: Optional[str] = None
     pf_account_number: Optional[str] = None
-    opening_balance: float = Field(default=0, ge=0)
+    opening_balance: float = Field(default=0, ge=0, allow_inf_nan=False)
     opening_balance_as_of: Optional[date] = None
 
     @field_validator("uan")
@@ -879,7 +1057,7 @@ class PFAccountUpsert(BaseModel):
         v = (v or "").strip()
         if not v:
             return None
-        if not (v.isdigit() and len(v) == 12):
+        if not (v.isascii() and v.isdigit() and len(v) == 12):
             raise ValueError("UAN must be exactly 12 digits")
         return v
 
@@ -890,6 +1068,14 @@ class PFAccountUpsert(BaseModel):
         if len(v) > 40:
             raise ValueError("PF account number is too long")
         return v or None
+
+    @model_validator(mode="after")
+    def _opening_balance_date(self):
+        if self.opening_balance > 0 and not self.opening_balance_as_of:
+            raise ValueError("An as-of date is required for a nonzero opening balance")
+        if self.opening_balance_as_of and self.opening_balance_as_of > date.today():
+            raise ValueError("Opening balance date cannot be in the future")
+        return self
 
 
 class PFAccountRead(BaseModel):
@@ -902,7 +1088,8 @@ class PFAccountRead(BaseModel):
     opening_balance_as_of: Optional[date] = None
     employee_contribution: float = 0
     employer_contribution: float = 0
-    total_balance: float = 0
+    total_balance: Optional[float] = None
+    balance_warning: Optional[str] = None
 
 
 class PayslipRead(ORM):

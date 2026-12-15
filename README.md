@@ -17,6 +17,83 @@ environment or an untracked `.env` file before starting the backend.
 
 ## HRMS features
 
+- Super admins can create, schedule, pause and publish in-app promotions,
+  benefits and advertisements for company administrators. Campaign times are
+  stored in UTC; the publisher enters local time. Company responses are recorded
+  once per company; super admins can view the responding company and billing
+  email. An optional HTTPS link opens only when clicked; no external
+  ad-network campaign, impression tracking or payment is provided. The nullable
+  `platform_offers.destination_url` column requires a reviewed schema rollout
+  before deployment.
+
+- Reports & Accounts stores tenant-scoped client invoices, manually recorded
+  invoice payments, and expenses separately from subscription invoices. Company
+  admins, admins and HR admins can use these records. Payments do not initiate
+  transfers; balances are calculated from recorded payments. Reports can be
+  filtered by record date and exported as CSV. Invoice report balances include
+  all recorded payments, not only those within the selected date range. These basic records
+  are not a tax invoice, general ledger, approval workflow or bank reconciliation.
+  The new `account_invoices`, `account_payments`, and `account_expenses` tables
+  require a reviewed schema rollout and backup before deployment; startup
+  `create_all` creates missing tables but does not repair the existing Alembic
+  revision history.
+
+- Company administrators can enable or disable the external mail Inbox link
+  under Company Settings → Inbox. Existing companies retain the link by
+  default; this controls navigation only, not mailbox provisioning or access
+  at the external provider. The new `company_inbox_settings` table requires a
+  reviewed schema rollout before deploying the feature.
+- Leave balances use the calendar year. Annual allocation is displayed
+  separately from credited leave; monthly, quarterly, half-yearly and yearly
+  accrual is credited at the start of each period. Approved and pending
+  requests reserve credited leave, while rejected and cancelled requests do
+  not. Applications and balances use the same calculation, and company
+  holidays are excluded when the policy requires it. Requests must be split
+  by year, and by month when a monthly limit applies. Legacy requests crossing
+  these boundaries require HR review. Carry-forward is **not calculated**:
+  historical policy and opening-balance records are unavailable. Joining-date
+  proration is also not applied; HR must account for it in policy.
+- PF account estimates use an HR-entered opening balance and finalized or paid
+  payroll contributions for periods ending after its as-of date. A nonzero
+  opening balance requires a date, and an as-of date within a payroll period
+  leaves the estimate unavailable until corrected. These are payroll figures,
+  not EPFO-confirmed balances or proof of deposit. Employer contributions
+  include any EPS allocation.
+- By default, PF calculations use the current company settings, not
+  effective-dated rules or employee-specific membership, and do not allocate
+  employer contributions to EPS. Review calculations before finalizing. EPFO's
+  [wage ceiling circular](https://www.epfo.gov.in/notices/wage-ceiling-circular-28-09-2026/)
+  and FAQ describe the September 2026 transition; existing settings are not
+  automatically updated.
+- HR can call `POST /api/v1/payroll/pf-allocation/preview` to estimate an
+  employee contribution and employer EPF/EPS allocation using explicitly
+  supplied PF/EPS wages, rates, membership status, payroll period, and rule
+  effective dates. A rule must cover the whole period; split transitional
+  periods and determine wages and eligibility using applicable EPFO guidance.
+  This two-decimal preview is not saved, does not alter payroll, and is not an
+  ECR or a determination of statutory compliance.
+- HR can register non-overlapping, append-only company PF rules and employee
+  PF/EPS memberships. Payroll can opt in to these records for full calendar
+  months when basic pay is the only PF-eligible wage. The run requires one
+  rule and membership covering the period, a valid UAN for PF members, and a
+  matching preview fingerprint. Mid-period pay-group joins, loss of pay,
+  bonuses and arrears are rejected in this mode. Employee and employer
+  EPF/EPS allocation snapshots are saved with the run. Amounts use two-decimal
+  payroll rounding and are not ECR-ready; eligibility, wage basis and
+  statutory rounding must be reviewed. The new `pf_statutory_rules`,
+  `employee_pf_memberships` and `pf_run_allocations` tables require a reviewed
+  schema rollout; startup `create_all` does not repair the existing Alembic
+  history or migrate existing tables. Do not deploy before validating the
+  production schema.
+- HR can record EPFO challan payments and void an incorrect record before
+  entering a correction. These manually entered records are not verified with
+  EPFO, do not initiate payment, and are not matched to an ECR. The
+  `epfo_payment_records` table also requires a reviewed schema rollout.
+- To also exercise the PF balance query against the configured local MySQL
+  server, run `$env:HRMS_RUN_LOCAL_MYSQL_TESTS='1'` followed by
+  `.\.venv\Scripts\python.exe -m pytest tests\test_provident_fund.py -q`.
+  This opt-in test refuses remote hosts and uses connection-local temporary
+  tables with synthetic data; it does not validate the production schema.
 - Theme preferences are stored per authenticated user and theme scope.
 - Attendance records are created at punch-in and completed at punch-out. Payroll uses attendance and approved leave data; review the configured company work schedule and holiday data before enabling deductions.
 - Employee payslips include the employee identity, actual payroll component breakdown, current salary-bank details, and company branding returned by the company settings API. Employees manage their own bank account details; HR can view the company-scoped bank account directory, including employees who have not provided details yet.
@@ -24,6 +101,48 @@ environment or an untracked `.env` file before starting the backend.
 - Payroll uses the newer component, employee-salary, adjustment, preview and finalize APIs. The older allowance, deduction, form, settlement and run-completion endpoints are not available.
 - To publish opted-in location events, configure `KAFKA_BOOTSTRAP_SERVERS` in the backend environment (for example `localhost:9092`). `KAFKA_LOCATION_TOPIC` defaults to `hrms.employee-locations`. Without a broker setting, the live map can still use the current-position database record, but Kafka event delivery is disabled. Configure broker ACLs and short topic retention for the location topic; the application does not create Kafka topics.
 - HR can create draft performance reviews and publish them for employees to view. Complaint management reuses company-scoped tickets with the `Complaint` category.
+
+## User registration
+
+User registration requires an authenticated, active account with permission to
+create the requested role. Company users are created in the registering user's
+company; suspended companies cannot register users. Unauthenticated visitors
+should contact their company administrator for an account.
+
+## n8n onboarding (opt-in)
+
+The backend can send `employee.created` events to one platform-managed n8n
+webhook when a company user is registered or a candidate is converted to an
+employee. It does not automate the other HR workflows or create an n8n
+workflow. Payroll and approvals remain in HRMS.
+
+1. Provision a trusted n8n instance and an HTTPS production Webhook node that
+   accepts POST requests with header authentication. Configure the node to
+   require `Authorization: Bearer <secret>`. Restrict access to the webhook
+   and use a strong unique secret. Store neither the secret nor real employee
+   data in source control.
+2. Set `N8N_ONBOARDING_WEBHOOK_URL` to that production URL and
+   `N8N_WEBHOOK_TOKEN` to the secret in the backend environment. Redirects are
+   not followed. Each company administrator must explicitly enable onboarding
+   in Automation settings or using `PUT /api/v1/automation/n8n/onboarding`
+   with `{"enabled":true}`. This is separate from the hiring auto-mode switch.
+3. Configure the workflow to validate the event and company ID, deduplicate
+   `event_id` in persistent storage, then perform only authorized actions for
+   that company. The request contains `event_id`, `event_type`, `company_id`,
+   and an `employee` object with `id`, `name`, and `email`. It contains no
+   password, payroll, or identity-document data. A successful 2xx response
+   acknowledges receipt, not completion of downstream n8n actions.
+
+Events are queued in the same transaction as user creation and retried with
+backoff after transport or non-2xx errors. Delivery is at least once: n8n must
+deduplicate before sending mail or performing other side effects. Pausing
+onboarding or suspending the company holds queued events; resuming releases
+them. Events are deleted after acceptance. Monitor backend warnings and n8n
+executions for delivery or downstream failures; there is no execution-history
+UI or dead-letter dashboard yet. Provision and review the new
+`n8n_company_settings` and `n8n_onboarding_events` tables before deployment;
+startup `create_all` is not a substitute for reviewing the broken migration
+history or the production schema.
 
 ## HRMS assistant
 

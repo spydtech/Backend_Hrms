@@ -269,7 +269,7 @@ import json
 from typing import Annotated
 
 import jwt
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -284,6 +284,11 @@ from app.models.billing import CompanySubscription  # ✅ Added import
 from app.repositories.user_repository import UserRepository
 from app.services.user_service import UserService
 from app.services.platform_service import PlatformService
+from app.services.tenant_access import (
+    SUSPENDED_MESSAGE,
+    is_payment_admin,
+    path_allowed_while_suspended,
+)
 from app.core.permissions import ALL_PERMISSIONS, FULL_ACCESS_ROLES
 
 
@@ -313,6 +318,7 @@ async def _user_from_credentials(
 
 
 async def get_current_user(
+    request: Request,
     service: UserServiceDep,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
 ) -> User:
@@ -321,6 +327,15 @@ async def get_current_user(
         raise UnauthorizedError("Not authenticated")
     if not user.is_active:
         raise UnauthorizedError("Account is disabled")
+    if user.role != UserRole.super_admin and user.company_id:
+        company = await service.repo.session.get(Company, user.company_id)
+        if company is not None and not company.is_active:
+            if not is_payment_admin(user.role):
+                raise ForbiddenError(SUSPENDED_MESSAGE)
+            if not path_allowed_while_suspended(request.url.path):
+                raise ForbiddenError(
+                    "Company is suspended for pending payment. Only payment access is allowed."
+                )
     return user
 
 

@@ -28,6 +28,7 @@ class PlatformOffer(Base):
     title: Mapped[str] = mapped_column(String(150), nullable=False)
     summary: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
+    destination_url: Mapped[str | None] = mapped_column(String(500))
     price_per_employee: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     currency: Mapped[str] = mapped_column(String(3), default="INR", nullable=False)
     starts_at: Mapped[datetime | None] = mapped_column(DateTime)

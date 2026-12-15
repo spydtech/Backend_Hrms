@@ -100,6 +100,7 @@ from fastapi import APIRouter, Depends
 from app.api.deps import require_service
 
 from app.api.v1.endpoints import (
+    accounts,
     activities, attendance, auth, automation, bank_account, chat, chat_ws,
     clients, company_info, compensation, documents, education, employees,
     events, health, hiring, hiring_public, holidays, it_declaration, billing,
@@ -112,6 +113,7 @@ from app.api.v1.endpoints import (
 
 
 api_router = APIRouter()
+api_router.include_router(accounts.router)
 api_router.include_router(health.router)
 api_router.include_router(auth.router)
 api_router.include_router(users.router)

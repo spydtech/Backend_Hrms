@@ -485,22 +485,18 @@ class UserService:
         data: UserRegister,
         current_user: User | None,
     ) -> User:
+        if current_user is None:
+            raise UnauthorizedError("Not authenticated")
+        allowed = ROLE_HIERARCHY.get(current_user.role, [])
+        if data.role not in allowed:
+            raise ForbiddenError(
+                f"You don't have permission to register '{data.role.value}' role"
+            )
+        company_id = current_user.company_id
+        if current_user.role != UserRole.super_admin and company_id is None:
+            raise ForbiddenError("A company is required to register users")
         if await self.repo.get_by_email(data.email):
             raise ConflictError("Email already registered")
-
-        if current_user is None:
-            if data.role != UserRole.employee:
-                raise ForbiddenError(
-                    "Public registration is only allowed for 'employee' role"
-                )
-            company_id = None
-        else:
-            allowed = ROLE_HIERARCHY.get(current_user.role, [])
-            if data.role not in allowed:
-                raise ForbiddenError(
-                    f"You don't have permission to register '{data.role.value}' role"
-                )
-            company_id = current_user.company_id
 
         user = await self.repo.create(
             name=data.name.strip(),
@@ -537,6 +533,9 @@ class UserService:
 
         await self.repo.session.flush()
         await self.repo.session.refresh(user)
+        if user.company_id is not None:
+            from app.services.n8n_automation import queue_onboarding
+            await queue_onboarding(self.repo.session, user)
         return user
 
     async def authenticate(self, email: str, password: str) -> User:
@@ -547,6 +546,13 @@ class UserService:
             raise UnauthorizedError(
                 "Account is disabled. Contact your administrator."
             )
+        if user.role != UserRole.super_admin and user.company_id:
+            from app.models.company import Company
+            from app.services.tenant_access import SUSPENDED_MESSAGE, is_payment_admin
+
+            company = await self.repo.session.get(Company, user.company_id)
+            if company is not None and not company.is_active and not is_payment_admin(user.role):
+                raise UnauthorizedError(SUSPENDED_MESSAGE)
         return user
 
     async def get_or_404(self, user_id: int) -> User:

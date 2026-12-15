@@ -3182,8 +3182,10 @@
 # app/api/v1/endpoints/payroll.py
 from __future__ import annotations
 
+import calendar
+import hashlib
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, status
@@ -3192,15 +3194,20 @@ from sqlalchemy.orm import selectinload
 
 from app.api.deps import CurrentCompany, CurrentUser, DbSession, require_service
 from app.exceptions import ConflictError, ForbiddenError, NotFoundError
+from app.models.company import Company
 from app.models.employee_org import EmployeeOrg
 from app.models.payroll import (
     EmployeeSalary, LoanAdvance, PayrollActivity, PayrollAdjustment,
     PayrollBatch, PayrollBatchMember, PayrollRun, PayrollSettings,
-    PaySlipSetting, Payslip, SalaryComponent, EmployeePFAccount,
+    PaySlipSetting, Payslip, SalaryComponent, EmployeePFAccount, PFStatutoryRule, PFMembership,
+    PFRunAllocation, EPFOPaymentRecord,
 )
 from app.models.user import User, UserRole
 from app.schemas.payroll import (
-    PFAccountRead, PFAccountUpsert,
+    PFAccountRead, PFAccountUpsert, PFAllocationPreviewIn, PFAllocationPreviewRead,
+    PFSavedRulePreviewIn, PFStatutoryRuleCreate, PFStatutoryRuleRead,
+    PFMembershipCreate, PFMembershipRead, PFRunAllocationRead,
+    EPFOPaymentCreate, EPFOPaymentRead, EPFOPaymentVoid,
     AdjustmentCreate, AdjustmentRead, BatchCreate, BatchRead, BatchUpdate,
     ComponentCreate, ComponentRead, ComponentUpdate,
     EmployeeSalaryRead, EmployeeSalaryUpsert,
@@ -3208,7 +3215,7 @@ from app.schemas.payroll import (
     PaySlipSettingRead, PaySlipSettingUpdate,
     PayslipRead, RunCreateIn, RunPreviewIn, RunRead,
 )
-from app.services.payroll_engine import PayrollEngine, compute_run_totals, q2
+from app.services.payroll_engine import PFPolicy, PayrollEngine, compute_run_totals, q2
 
 router = APIRouter(
     prefix="/payroll",
@@ -3226,12 +3233,228 @@ def _is_hr(u) -> bool:
     return u.role in HR_ROLES
 
 
+@router.post("/pf-allocation/preview", response_model=PFAllocationPreviewRead)
+async def preview_pf_allocation(
+    payload: PFAllocationPreviewIn, current_user: CurrentUser, company: CurrentCompany,
+):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR can preview PF allocation")
+    employee_pf = q2(payload.pf_wages * payload.employee_rate / Decimal(100))
+    employer_total = q2(payload.pf_wages * payload.employer_rate / Decimal(100))
+    employer_eps = q2(payload.eps_wages * payload.eps_rate / Decimal(100)) if payload.eps_applicable else Decimal("0.00")
+    if employer_eps > employer_total:
+        raise ConflictError("EPS allocation cannot exceed the employer PF contribution")
+    return PFAllocationPreviewRead(
+        employee_pf=employee_pf,
+        employer_total=employer_total,
+        employer_epf=employer_total - employer_eps,
+        employer_eps=employer_eps,
+    )
+
+
 def _log(session, user, company_id, action, description, entity_type=None, entity_id=None):
     session.add(PayrollActivity(
         user_id=getattr(user, "id", None), company_id=company_id,
         action=action, description=description,
         entity_type=entity_type, entity_id=entity_id,
     ))
+
+
+async def _lock_company(session, company_id):
+    result = await session.execute(
+        select(Company.id).where(Company.id == company_id).with_for_update()
+    )
+    if result.scalar_one_or_none() is None:
+        raise NotFoundError("Company not found")
+
+
+@router.get("/pf-rules", response_model=list[PFStatutoryRuleRead])
+async def list_pf_rules(session: DbSession, current_user: CurrentUser, company: CurrentCompany):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR can view PF rules")
+    result = await session.execute(
+        select(PFStatutoryRule)
+        .where(PFStatutoryRule.company_id == company.id)
+        .order_by(PFStatutoryRule.effective_from.desc())
+    )
+    return list(result.scalars().all())
+
+
+@router.post("/pf-rules", response_model=PFStatutoryRuleRead, status_code=status.HTTP_201_CREATED)
+async def create_pf_rule(
+    payload: PFStatutoryRuleCreate, session: DbSession,
+    current_user: CurrentUser, company: CurrentCompany,
+):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR can manage PF rules")
+    await _lock_company(session, company.id)
+    overlap = await session.execute(
+        select(PFStatutoryRule.id).where(
+            PFStatutoryRule.company_id == company.id,
+            PFStatutoryRule.effective_from <= payload.effective_to,
+            PFStatutoryRule.effective_to >= payload.effective_from,
+        ).limit(1).with_for_update()
+    )
+    if overlap.scalar_one_or_none() is not None:
+        raise ConflictError("PF rule dates overlap an existing rule")
+    rule = PFStatutoryRule(
+        **payload.model_dump(), company_id=company.id, created_by_id=current_user.id,
+    )
+    session.add(rule)
+    await session.flush()
+    _log(session, current_user, company.id, "pf_rule.created",
+         f"Created PF rule for {rule.effective_from} through {rule.effective_to}", "pf_rule", rule.id)
+    await session.commit()
+    await session.refresh(rule)
+    return rule
+
+
+@router.get("/pf-memberships", response_model=list[PFMembershipRead])
+async def list_pf_memberships(session: DbSession, current_user: CurrentUser, company: CurrentCompany):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR can view PF memberships")
+    result = await session.execute(
+        select(PFMembership).where(PFMembership.company_id == company.id)
+        .order_by(PFMembership.user_id, PFMembership.effective_from.desc())
+    )
+    return list(result.scalars().all())
+
+
+@router.post("/pf-memberships", response_model=PFMembershipRead, status_code=status.HTTP_201_CREATED)
+async def create_pf_membership(
+    payload: PFMembershipCreate, session: DbSession,
+    current_user: CurrentUser, company: CurrentCompany,
+):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR can manage PF memberships")
+    await _lock_company(session, company.id)
+    target = await session.get(User, payload.user_id)
+    if not target or target.company_id != company.id:
+        raise NotFoundError("Employee not found")
+    overlap = await session.execute(
+        select(PFMembership.id).where(
+            PFMembership.company_id == company.id,
+            PFMembership.user_id == payload.user_id,
+            PFMembership.effective_from <= payload.effective_to,
+            PFMembership.effective_to >= payload.effective_from,
+        ).limit(1).with_for_update()
+    )
+    if overlap.scalar_one_or_none() is not None:
+        raise ConflictError("PF membership dates overlap an existing membership")
+    membership = PFMembership(
+        **payload.model_dump(), company_id=company.id, created_by_id=current_user.id,
+    )
+    session.add(membership)
+    await session.flush()
+    _log(session, current_user, company.id, "pf_membership.created",
+         f"Created PF membership for employee #{payload.user_id}", "pf_membership", membership.id)
+    await session.commit()
+    await session.refresh(membership)
+    return membership
+
+
+@router.post("/pf-rules/{rule_id}/preview", response_model=PFAllocationPreviewRead)
+async def preview_saved_pf_rule(
+    rule_id: int, payload: PFSavedRulePreviewIn, session: DbSession,
+    current_user: CurrentUser, company: CurrentCompany,
+):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR can preview PF rules")
+    result = await session.execute(
+        select(PFStatutoryRule).where(
+            PFStatutoryRule.id == rule_id, PFStatutoryRule.company_id == company.id,
+        )
+    )
+    rule = result.scalar_one_or_none()
+    if rule is None:
+        raise NotFoundError("PF rule not found")
+    if not (rule.effective_from <= payload.period_start <= payload.period_end <= rule.effective_to):
+        raise ConflictError("PF rule must cover the entire payroll period")
+    if not rule.pf_on_actual_basic and payload.pf_wages > rule.pf_wage_ceiling:
+        raise ConflictError("PF wages exceed the configured rule ceiling")
+    if payload.eps_wages > rule.eps_wage_ceiling:
+        raise ConflictError("EPS wages exceed the configured rule ceiling")
+    return await preview_pf_allocation(
+        PFAllocationPreviewIn(
+            **payload.model_dump(),
+            rule_effective_from=rule.effective_from,
+            rule_effective_to=rule.effective_to,
+            employee_rate=rule.employee_rate,
+            employer_rate=rule.employer_rate,
+            eps_rate=rule.eps_rate,
+        ),
+        current_user,
+        company,
+    )
+
+
+@router.get("/epfo-payments", response_model=list[EPFOPaymentRead])
+async def list_epfo_payments(session: DbSession, current_user: CurrentUser, company: CurrentCompany):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR can view EPFO payment records")
+    result = await session.execute(
+        select(EPFOPaymentRecord).where(EPFOPaymentRecord.company_id == company.id)
+        .order_by(EPFOPaymentRecord.paid_on.desc(), EPFOPaymentRecord.id.desc())
+    )
+    return list(result.scalars().all())
+
+
+@router.post("/epfo-payments", response_model=EPFOPaymentRead, status_code=status.HTTP_201_CREATED)
+async def create_epfo_payment(
+    payload: EPFOPaymentCreate, session: DbSession,
+    current_user: CurrentUser, company: CurrentCompany,
+):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR can record EPFO payments")
+    await _lock_company(session, company.id)
+    existing = await session.execute(
+        select(EPFOPaymentRecord.id).where(
+            EPFOPaymentRecord.company_id == company.id,
+            EPFOPaymentRecord.challan_reference == payload.challan_reference,
+            EPFOPaymentRecord.status == "Recorded",
+        ).limit(1).with_for_update()
+    )
+    if existing.scalar_one_or_none() is not None:
+        raise ConflictError("An active payment record already uses this challan reference")
+    payment = EPFOPaymentRecord(
+        **payload.model_dump(), company_id=company.id, created_by_id=current_user.id,
+    )
+    session.add(payment)
+    await session.flush()
+    _log(session, current_user, company.id, "epfo_payment.recorded",
+         f"Recorded EPFO payment for {payment.wage_month:%Y-%m}", "epfo_payment", payment.id)
+    await session.commit()
+    await session.refresh(payment)
+    return payment
+
+
+@router.post("/epfo-payments/{payment_id}/void", response_model=EPFOPaymentRead)
+async def void_epfo_payment(
+    payment_id: int, payload: EPFOPaymentVoid, session: DbSession,
+    current_user: CurrentUser, company: CurrentCompany,
+):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR can void EPFO payment records")
+    await _lock_company(session, company.id)
+    result = await session.execute(
+        select(EPFOPaymentRecord).where(
+            EPFOPaymentRecord.id == payment_id, EPFOPaymentRecord.company_id == company.id,
+        ).with_for_update()
+    )
+    payment = result.scalar_one_or_none()
+    if payment is None:
+        raise NotFoundError("EPFO payment record not found")
+    if payment.status != "Recorded":
+        raise ConflictError("EPFO payment record is already voided")
+    payment.status = "Voided"
+    payment.void_reason = payload.reason
+    payment.voided_by_id = current_user.id
+    payment.voided_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    _log(session, current_user, company.id, "epfo_payment.voided",
+         f"Voided EPFO payment record #{payment.id}", "epfo_payment", payment.id)
+    await session.commit()
+    await session.refresh(payment)
+    return payment
 
 
 async def _with_employee_org_details(payslips, session, company_id: int):
@@ -3448,7 +3671,9 @@ def _batch_dict(b: PayrollBatch) -> dict:
 
 
 @router.get("/batches", response_model=list[BatchRead])
-async def list_batches(session: DbSession, _: CurrentUser, company: CurrentCompany):
+async def list_batches(session: DbSession, current_user: CurrentUser, company: CurrentCompany):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR can view pay groups")
     res = await session.execute(
         select(PayrollBatch).where(PayrollBatch.company_id == company.id).order_by(PayrollBatch.name)
     )
@@ -3456,7 +3681,9 @@ async def list_batches(session: DbSession, _: CurrentUser, company: CurrentCompa
 
 
 @router.get("/batches/{bid}", response_model=BatchRead)
-async def get_batch(bid: int, session: DbSession, _: CurrentUser, company: CurrentCompany):
+async def get_batch(bid: int, session: DbSession, current_user: CurrentUser, company: CurrentCompany):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR can view pay groups")
     b = await session.get(PayrollBatch, bid)
     if not b or b.company_id != company.id:
         raise NotFoundError("Batch not found")
@@ -3540,8 +3767,10 @@ async def delete_batch(
 # ─────────────────────────── Employee Salary ─────────────────────
 @router.get("/employee-salaries", response_model=list[EmployeeSalaryRead])
 async def list_employee_salaries(
-    session: DbSession, _: CurrentUser, company: CurrentCompany, current_only: bool = True,
+    session: DbSession, current_user: CurrentUser, company: CurrentCompany, current_only: bool = True,
 ):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR can view employee salaries")
     stmt = select(EmployeeSalary).where(EmployeeSalary.company_id == company.id)
     if current_only:
         stmt = stmt.where(EmployeeSalary.is_current.is_(True))
@@ -3608,7 +3837,9 @@ async def upsert_employee_salary(
 
 # ─────────────────────────── Runs ────────────────────────────────
 @router.get("/runs", response_model=list[RunRead])
-async def list_runs(session: DbSession, _: CurrentUser, company: CurrentCompany):
+async def list_runs(session: DbSession, current_user: CurrentUser, company: CurrentCompany):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR can view payroll runs")
     res = await session.execute(
         select(PayrollRun)
         .where(PayrollRun.company_id == company.id)
@@ -3619,11 +3850,108 @@ async def list_runs(session: DbSession, _: CurrentUser, company: CurrentCompany)
 
 
 @router.get("/runs/{rid}", response_model=RunRead)
-async def get_run(rid: int, session: DbSession, _: CurrentUser, company: CurrentCompany):
+async def get_run(rid: int, session: DbSession, current_user: CurrentUser, company: CurrentCompany):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR can view payroll runs")
     r = await session.get(PayrollRun, rid)
     if not r or r.company_id != company.id:
         raise NotFoundError("Payroll run not found")
     return r
+
+
+@router.get("/runs/{rid}/pf-allocations", response_model=list[PFRunAllocationRead])
+async def list_run_pf_allocations(
+    rid: int, session: DbSession, current_user: CurrentUser, company: CurrentCompany,
+):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR can view PF allocations")
+    run = await session.get(PayrollRun, rid)
+    if not run or run.company_id != company.id:
+        raise NotFoundError("Payroll run not found")
+    result = await session.execute(
+        select(PFRunAllocation).where(
+            PFRunAllocation.company_id == company.id, PFRunAllocation.payroll_run_id == rid,
+        ).order_by(PFRunAllocation.user_id)
+    )
+    return list(result.scalars().all())
+
+
+async def _effective_pf_policies(session, company_id, member_ids, period_start, period_end):
+    rules = (await session.execute(
+        select(PFStatutoryRule).where(
+            PFStatutoryRule.company_id == company_id,
+            PFStatutoryRule.effective_from <= period_end,
+            PFStatutoryRule.effective_to >= period_start,
+        )
+    )).scalars().all()
+    if len(rules) != 1 or rules[0].effective_from > period_start or rules[0].effective_to < period_end:
+        raise ConflictError("Exactly one PF rule must cover the entire payroll period")
+    rule = rules[0]
+    memberships = (await session.execute(
+        select(PFMembership).where(
+            PFMembership.company_id == company_id, PFMembership.user_id.in_(member_ids),
+            PFMembership.effective_from <= period_end, PFMembership.effective_to >= period_start,
+        )
+    )).scalars().all()
+    by_user = {}
+    for membership in memberships:
+        by_user.setdefault(membership.user_id, []).append(membership)
+    accounts = {
+        account.user_id: account for account in (await session.execute(
+            select(EmployeePFAccount).where(
+                EmployeePFAccount.company_id == company_id,
+                EmployeePFAccount.user_id.in_(member_ids),
+            )
+        )).scalars().all()
+    }
+    policies = {}
+    for user_id in member_ids:
+        matches = by_user.get(user_id, [])
+        if len(matches) != 1 or matches[0].effective_from > period_start or matches[0].effective_to < period_end:
+            raise ConflictError(f"Employee #{user_id} needs one PF membership covering the entire period")
+        membership = matches[0]
+        if membership.eps_applicable and not membership.pf_applicable:
+            raise ConflictError(f"Employee #{user_id} has invalid PF/EPS membership")
+        uan = accounts[user_id].uan if membership.pf_applicable and user_id in accounts else None
+        if membership.pf_applicable and not (uan and uan.isascii() and uan.isdigit() and len(uan) == 12):
+            raise ConflictError(f"Employee #{user_id} needs a valid 12-digit UAN")
+        try:
+            policy = PFPolicy(
+                pf_applicable=membership.pf_applicable, eps_applicable=membership.eps_applicable,
+                employee_rate=Decimal(rule.employee_rate), employer_rate=Decimal(rule.employer_rate),
+                eps_rate=Decimal(rule.eps_rate), pf_wage_ceiling=Decimal(rule.pf_wage_ceiling),
+                eps_wage_ceiling=Decimal(rule.eps_wage_ceiling), pf_on_actual_basic=rule.pf_on_actual_basic,
+            )
+        except ValueError as exc:
+            raise ConflictError(f"Employee #{user_id}: {exc}") from exc
+        policies[user_id] = (membership, uan, policy)
+    return rule, policies
+
+
+def _payroll_preview_fingerprint(run, slips, allocations):
+    fields = (
+        "user_id", "basic", "hra", "allowances", "bonus", "arrears", "actual_gross", "gross",
+        "pf_employee", "pf_employer", "esi_employee", "esi_employer", "professional_tax", "income_tax",
+        "loan_repayment", "other_deductions", "lop_days", "lop_amount", "paid_days", "total_working_days",
+        "total_deductions", "net_amount", "earnings_json", "deductions_json",
+    )
+    allocation_fields = (
+        "user_id", "rule_id", "membership_id", "uan", "pf_wages", "eps_wages",
+        "employee_pf", "employer_epf", "employer_eps",
+    )
+    data = {
+        "batch_id": run.batch_id, "period_start": str(run.pay_period_start),
+        "period_end": str(run.pay_period_end), "payroll_type": run.payroll_type,
+        "payslips": [
+            {field: str(getattr(slip, field, None)) for field in fields}
+            for slip in sorted(slips, key=lambda item: item.user_id)
+        ],
+        "pf_allocations": [
+            {field: str(getattr(item, field, None)) for field in allocation_fields}
+            for item in sorted(allocations, key=lambda item: item.user_id)
+        ],
+    }
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 async def _build_run(session, user, company, payload: RunPreviewIn, *, commit: bool):
@@ -3637,6 +3965,15 @@ async def _build_run(session, user, company, payload: RunPreviewIn, *, commit: b
     active_members = [member for member in batch.members or [] if member.is_active]
     if not active_members:
         raise ConflictError("The pay group has no active employees")
+
+    if payload.use_effective_pf_rules:
+        start, end = payload.pay_period_start, payload.pay_period_end
+        if payload.payroll_type != "Monthly" or start.day != 1 or end != date(start.year, start.month, calendar.monthrange(start.year, start.month)[1]):
+            raise ConflictError("Effective PF rules currently support full calendar-month payroll only")
+        if any(member.joined_on and member.joined_on > start for member in active_members):
+            raise ConflictError("Effective PF rules do not yet support mid-period pay-group joins")
+        if len({member.user_id for member in active_members}) != len(active_members):
+            raise ConflictError("The pay group contains duplicate employees")
 
     if commit:
         dup = await session.execute(
@@ -3655,11 +3992,18 @@ async def _build_run(session, user, company, payload: RunPreviewIn, *, commit: b
     engine = PayrollEngine(session, company.id, settings)
 
     member_ids = [member.user_id for member in active_members]
+    rule = None
+    policies = {}
+    if payload.use_effective_pf_rules:
+        rule, policies = await _effective_pf_policies(
+            session, company.id, member_ids, payload.pay_period_start, payload.pay_period_end,
+        )
     adj_res = await session.execute(
         select(PayrollAdjustment).where(
             PayrollAdjustment.company_id == company.id,
             PayrollAdjustment.user_id.in_(member_ids),
             PayrollAdjustment.status == "pending",
+            PayrollAdjustment.effective_date <= payload.pay_period_end,
         )
     )
     adjustments = list(adj_res.scalars().all())
@@ -3683,14 +4027,31 @@ async def _build_run(session, user, company, payload: RunPreviewIn, *, commit: b
     session.add(run)
     await session.flush()
 
+    allocations = []
     for member in active_members:
-        slip = await engine.build_payslip(
-            member=member,
-            run_start=payload.pay_period_start,
-            run_end=payload.pay_period_end,
-            adjustments=adjustments,
-            loans=loans,
-        )
+        policy = policies[member.user_id][2] if rule else None
+        try:
+            slip = await engine.build_payslip(
+                member=member,
+                run_start=payload.pay_period_start,
+                run_end=payload.pay_period_end,
+                adjustments=adjustments,
+                loans=loans,
+                pf_policy=policy,
+            )
+            if rule and policy:
+                membership, uan, _ = policies[member.user_id]
+                wages, eps_wages, employee, epf, eps = policy.calculate(Decimal(slip.basic))
+                allocation = PFRunAllocation(
+                    company_id=company.id, payroll_run_id=run.id, user_id=member.user_id,
+                    rule_id=rule.id, membership_id=membership.id, uan=uan,
+                    pf_wages=wages, eps_wages=eps_wages, employee_pf=employee,
+                    employer_epf=epf, employer_eps=eps,
+                )
+                session.add(allocation)
+                allocations.append(allocation)
+        except ValueError as exc:
+            raise ConflictError(f"Employee #{member.user_id}: {exc}") from exc
         slip.payroll_run_id = run.id
         session.add(slip)
 
@@ -3699,6 +4060,10 @@ async def _build_run(session, user, company, payload: RunPreviewIn, *, commit: b
     compute_run_totals(run)
 
     if commit:
+        if payload.use_effective_pf_rules and (
+            getattr(payload, "preview_fingerprint", None) != _payroll_preview_fingerprint(run, run.payslips, allocations)
+        ):
+            raise ConflictError("Payroll changed since preview; preview it again before creating the run")
         for a in adjustments:
             a.status = "applied"
             a.applied_run_id = run.id
@@ -3710,7 +4075,7 @@ async def _build_run(session, user, company, payload: RunPreviewIn, *, commit: b
         await session.commit()
         await session.refresh(run)
 
-    return run, list(run.payslips)
+    return run, list(run.payslips), allocations
 
 
 @router.post("/runs/preview")
@@ -3721,7 +4086,7 @@ async def preview_run(
     if not _is_hr(current_user):
         raise ForbiddenError("Only HR can preview payroll")
     try:
-        run, slips = await _build_run(session, current_user, company, payload, commit=False)
+        run, slips, allocations = await _build_run(session, current_user, company, payload, commit=False)
         with session.no_autoflush:
             name_result = await session.execute(
                 select(User.id, User.name).where(
@@ -3740,6 +4105,15 @@ async def preview_run(
             "total_pf": float(run.total_pf),
             "total_esi": float(run.total_esi),
             "total_pt": float(run.total_pt),
+            "statutory_warning": (
+                "PF uses saved rules and membership with basic wages only. EPS and PF amounts "
+                "are estimates rounded to two decimals, not ECR amounts. Verify wage eligibility "
+                "and statutory rounding before finalizing."
+            ) if payload.use_effective_pf_rules else (
+                "PF uses current company settings, not effective-dated rules or employee "
+                "membership. EPS allocation is not calculated. Review the applicable "
+                "ceiling and transition rules before finalizing."
+            ),
             "payslips": [
                 {
                     "user_id": s.user_id,
@@ -3749,6 +4123,8 @@ async def preview_run(
                 }
                 for s in slips
             ],
+            "pf_allocations": [PFRunAllocationRead.model_validate(a).model_dump(mode="json") for a in allocations],
+            "preview_fingerprint": _payroll_preview_fingerprint(run, slips, allocations) if payload.use_effective_pf_rules else None,
         }
     finally:
         await session.rollback()
@@ -3761,7 +4137,7 @@ async def create_run(
 ):
     if not _is_hr(current_user):
         raise ForbiddenError("Only HR can start payroll")
-    run, _ = await _build_run(session, current_user, company, payload, commit=True)
+    run, _, _ = await _build_run(session, current_user, company, payload, commit=True)
     return run
 
 
@@ -3799,6 +4175,16 @@ async def void_run(
         raise NotFoundError("Run not found")
     if r.status in ("Completed", "Paid"):
         raise ConflictError("Cannot void a completed run")
+    adjustments = (await session.execute(
+        select(PayrollAdjustment).where(
+            PayrollAdjustment.company_id == company.id,
+            PayrollAdjustment.applied_run_id == r.id,
+            PayrollAdjustment.status == "applied",
+        )
+    )).scalars().all()
+    for adjustment in adjustments:
+        adjustment.status = "pending"
+        adjustment.applied_run_id = None
     r.status = "Voided"
     _log(session, current_user, company.id, "run.void", f"Voided run #{r.id}", "PayrollRun", r.id)
     await session.commit()
@@ -3808,13 +4194,17 @@ async def void_run(
 
 @router.get("/runs/{rid}/payslips", response_model=list[PayslipRead])
 async def list_run_payslips(
-    rid: int, session: DbSession, _: CurrentUser, company: CurrentCompany,
+    rid: int, session: DbSession, current_user: CurrentUser, company: CurrentCompany,
 ):
-    res = await session.execute(
-        select(Payslip).where(
-            Payslip.payroll_run_id == rid, Payslip.company_id == company.id,
-        )
+    stmt = select(Payslip).where(
+        Payslip.payroll_run_id == rid, Payslip.company_id == company.id,
     )
+    if not _is_hr(current_user):
+        stmt = stmt.where(
+            Payslip.user_id == current_user.id,
+            Payslip.status.in_(("Finalized", "Paid")),
+        )
+    res = await session.execute(stmt)
     return await _with_employee_org_details(
         res.scalars().all(), session, company.id
     )
@@ -3838,38 +4228,54 @@ async def _pf_rows(session, company_id: int, user_ids: list[int] | None = None):
             )
         )).scalars().all()
     }
-    totals = {
-        r.user_id: r for r in (await session.execute(
+    totals = (await session.execute(
             select(
                 Payslip.user_id,
+                PayrollRun.pay_period_start,
+                PayrollRun.pay_period_end,
                 func.coalesce(func.sum(Payslip.pf_employee), 0).label("emp"),
                 func.coalesce(func.sum(Payslip.pf_employer), 0).label("er"),
             )
+            .join(PayrollRun, (PayrollRun.id == Payslip.payroll_run_id)
+                  & (PayrollRun.company_id == Payslip.company_id))
             .where(
                 Payslip.company_id == company_id,
                 Payslip.user_id.in_(ids),
                 Payslip.status.in_(("Finalized", "Paid")),
             )
-            .group_by(Payslip.user_id)
+            .group_by(Payslip.user_id, PayrollRun.pay_period_start, PayrollRun.pay_period_end)
         )).all()
-    }
+    totals_by_user = {}
+    for row in totals:
+        totals_by_user.setdefault(row.user_id, []).append(row)
 
     rows = []
     for u in users:
         acc = accounts.get(u.id)
-        tot = totals.get(u.id)
-        emp = float(tot.emp) if tot else 0.0
-        er = float(tot.er) if tot else 0.0
-        opening = float(acc.opening_balance or 0) if acc else 0.0
+        opening = Decimal(acc.opening_balance or 0) if acc else Decimal("0")
+        as_of = acc.opening_balance_as_of if acc else None
+        emp = er = Decimal("0")
+        warning = None
+        if opening and not as_of:
+            warning = "Opening balance needs an as-of date before the total can be calculated."
+        for period in totals_by_user.get(u.id, []):
+            if as_of and period.pay_period_start <= as_of < period.pay_period_end:
+                warning = "The as-of date falls within a payroll period; choose a period end date."
+                continue
+            if as_of and period.pay_period_end <= as_of:
+                continue
+            emp += Decimal(period.emp)
+            er += Decimal(period.er)
         rows.append(PFAccountRead(
             user_id=u.id, name=u.name, employee_id=u.employee_id,
             uan=acc.uan if acc else None,
             pf_account_number=acc.pf_account_number if acc else None,
             opening_balance=opening,
-            opening_balance_as_of=acc.opening_balance_as_of if acc else None,
-            employee_contribution=round(emp, 2),
-            employer_contribution=round(er, 2),
-            total_balance=round(opening + emp + er, 2),
+            opening_balance_as_of=as_of,
+            employee_contribution=emp,
+            employer_contribution=er,
+            total_balance=None if warning else opening + emp + er,
+            balance_warning=warning,
         ))
     return rows
 
@@ -3932,7 +4338,10 @@ async def list_payslips(
         .order_by(Payslip.created_at.desc()).limit(1000)
     )
     if not _is_hr(current_user):
-        stmt = stmt.where(Payslip.user_id == current_user.id)
+        stmt = stmt.where(
+            Payslip.user_id == current_user.id,
+            Payslip.status.in_(("Finalized", "Paid")),
+        )
     elif user_id:
         stmt = stmt.where(Payslip.user_id == user_id)
     if year:
@@ -3953,7 +4362,9 @@ async def get_payslip(
     p = await session.get(Payslip, pid)
     if not p or p.company_id != company.id:
         raise NotFoundError("Payslip not found")
-    if not _is_hr(current_user) and p.user_id != current_user.id:
+    if not _is_hr(current_user) and (
+        p.user_id != current_user.id or p.status not in ("Finalized", "Paid")
+    ):
         raise ForbiddenError("Not allowed")
     return (await _with_employee_org_details([p], session, company.id))[0]
 
@@ -3980,7 +4391,9 @@ async def mark_paid(
 
 # ─────────────────────────── Adjustments ─────────────────────────
 @router.get("/adjustments")
-async def list_adjustments(session: DbSession, _: CurrentUser, company: CurrentCompany):
+async def list_adjustments(session: DbSession, current_user: CurrentUser, company: CurrentCompany):
+    if not _is_hr(current_user):
+        raise ForbiddenError("Only HR can view payroll adjustments")
     res = await session.execute(
         select(PayrollAdjustment)
         .where(PayrollAdjustment.company_id == company.id)

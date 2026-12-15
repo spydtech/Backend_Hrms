@@ -77,6 +77,42 @@ class PayContext:
     lop_days: Decimal
 
 
+@dataclass(frozen=True)
+class PFPolicy:
+    pf_applicable: bool
+    eps_applicable: bool
+    employee_rate: Decimal
+    employer_rate: Decimal
+    eps_rate: Decimal
+    pf_wage_ceiling: Decimal
+    eps_wage_ceiling: Decimal
+    pf_on_actual_basic: bool
+
+    def __post_init__(self):
+        rates = (self.employee_rate, self.employer_rate, self.eps_rate)
+        ceilings = (self.pf_wage_ceiling, self.eps_wage_ceiling)
+        if any(not rate.is_finite() or not ZERO <= rate <= 100 for rate in rates):
+            raise ValueError("PF and EPS rates must be between 0 and 100")
+        if any(not ceiling.is_finite() or ceiling < 0 for ceiling in ceilings):
+            raise ValueError("PF and EPS wage ceilings must be nonnegative")
+        if self.eps_rate > self.employer_rate or (self.eps_applicable and not self.pf_applicable):
+            raise ValueError("Invalid PF/EPS allocation or membership")
+
+    def calculate(self, basic: Decimal) -> tuple[Decimal, Decimal, Decimal, Decimal, Decimal]:
+        if basic < 0:
+            raise ValueError("PF basic wages cannot be negative")
+        if not self.pf_applicable:
+            return ZERO, ZERO, ZERO, ZERO, ZERO
+        pf_wages = q2(basic if self.pf_on_actual_basic else min(basic, self.pf_wage_ceiling))
+        eps_wages = min(pf_wages, self.eps_wage_ceiling) if self.eps_applicable else ZERO
+        employee = q2(pf_wages * self.employee_rate / D(100))
+        employer = q2(pf_wages * self.employer_rate / D(100))
+        eps = q2(eps_wages * self.eps_rate / D(100))
+        if eps > employer:
+            raise ValueError("EPS allocation exceeds the employer contribution")
+        return pf_wages, eps_wages, employee, employer - eps, eps
+
+
 class PayrollEngine:
     def __init__(self, session: AsyncSession, company_id: int, settings: PayrollSettings):
         self.session = session
@@ -243,10 +279,13 @@ class PayrollEngine:
         run_end: date,
         adjustments: Iterable[PayrollAdjustment] = (),
         loans: Iterable[LoanAdvance] = (),
+        pf_policy: Optional[PFPolicy] = None,
     ) -> Payslip:
 
         user_id = member.user_id
         working_days, paid_days, lop_days = await self.lop(member, run_start, run_end)
+        if pf_policy and self.s.lop_enabled and lop_days > 0:
+            raise ValueError("Effective PF rules do not yet support loss-of-pay calculations")
 
         # Salary breakdown — batch member overrides, else EmployeeSalary
         basic = D(member.monthly_basic or 0)
@@ -288,7 +327,13 @@ class PayrollEngine:
         gross = q2(gross + bonus + arrears)
 
         # Statutory
-        pf_e, pf_r = self.pf(basic)
+        if pf_policy:
+            if bonus or arrears:
+                raise ValueError("Effective PF rules do not yet support bonuses or arrears")
+            _, _, pf_e, epf_r, eps_r = pf_policy.calculate(basic)
+            pf_r = epf_r + eps_r
+        else:
+            pf_e, pf_r = self.pf(basic)
         esi_e, esi_r = self.esi(gross)
         pt = self.professional_tax(gross)
         tds = self.monthly_tds(max(gross * 12 - pf_e * 12, ZERO))

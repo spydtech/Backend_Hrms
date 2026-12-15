@@ -533,7 +533,15 @@ class Settings(BaseSettings):
     SUPER_ADMIN_NAME: str = "Super Admin"
     SUPER_ADMIN_EMAIL: str = "admin@spyd-tech.com"
     SUPER_ADMIN_PASSWORD: str
-    
+    N8N_ONBOARDING_WEBHOOK_URL: str | None = None
+    N8N_WEBHOOK_TOKEN: str | None = None
+    # Comma-separated owner mailboxes that receive tenant payment-due alerts.
+    OWNER_NOTIFICATION_EMAILS: str = ""
+
+    @property
+    def owner_notification_emails(self) -> list[str]:
+        raw = self.OWNER_NOTIFICATION_EMAILS or self.SUPER_ADMIN_EMAIL
+        return [e.strip() for e in raw.split(",") if e.strip()]
     
     # ---- Razorpay Integration ----
     RAZORPAY_KEY_ID: str | None = None

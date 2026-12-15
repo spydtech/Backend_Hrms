@@ -553,6 +553,9 @@ async def convert_to_employee(session, application: Application) -> User:
         user.employee_id = f"{company_prefix}-EMP{count + 1:05d}"
         await session.flush()
 
+    from app.services.n8n_automation import queue_onboarding
+    await queue_onboarding(session, user)
+
     onboarding = Onboarding(
         application_id=application.id,
         user_id=user.id,
