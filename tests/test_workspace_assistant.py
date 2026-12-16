@@ -153,6 +153,46 @@ async def test_leave_balance_reuses_existing_calculation(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_natural_language_leave_balance_question_uses_existing_calculation(monkeypatch):
+    monkeypatch.setattr(
+        workspace_assistant,
+        "compute_balance",
+        lambda *_args: {"casual": 2, "sick": 1, "earned": 0},
+    )
+
+    class BalanceSession(Session):
+        async def execute(self, statement):
+            self.statements.append(statement)
+            return Result([SimpleNamespace(is_active=True)] if len(self.statements) == 1 else [])
+
+    result = await workspace_assistant.answer_workspace_question(
+        "How many leaves do I have?", BalanceSession([]), USER, 7
+    )
+    assert "Casual: 2.00 days" in result["answer"]
+
+
+@pytest.mark.asyncio
+async def test_attrition_by_department_is_hr_only_and_transparent():
+    hr_user = SimpleNamespace(id=20, role=UserRole.hr_admin)
+    session = Session([("Engineering", 5, 4), ("Sales", 3, 3)])
+    result = await workspace_assistant.answer_workspace_question(
+        "Show attrition by department", session, hr_user, 7
+    )
+    statement = session.statements[0]
+    assert "employee_org.company_id" in str(statement)
+    assert 7 in statement.compile().params.values()
+    assert "Engineering: 4 active, 1 inactive" in result["answer"]
+    assert "not an attrition rate" in result["answer"]
+
+    forbidden = Session([])
+    result = await workspace_assistant.answer_workspace_question(
+        "Show attrition by department", forbidden, USER, 7
+    )
+    assert "Only HR administrators" in result["answer"]
+    assert not forbidden.statements
+
+
+@pytest.mark.asyncio
 async def test_pending_tasks_are_scoped_to_user_and_company():
     session = Session([("Complete timesheet",)])
     result = await workspace_assistant.answer_workspace_question(

@@ -104,7 +104,7 @@ from app.api.v1.endpoints import (
     activities, attendance, auth, automation, bank_account, chat, chat_ws,
     clients, company_info, compensation, documents, education, employees,
     events, health, hiring, hiring_public, holidays, it_declaration, billing,
-    leaves, locations, notifications, payroll, performance, platform, posts, projects, theme_preferences,
+    leaves, locations, notifications, payroll, performance, people_growth, platform, posts, projects, theme_preferences,
     roles,           # ✅ NEW
     hr,              # ✅ NEW
     ai_assistant,
@@ -141,6 +141,7 @@ api_router.include_router(tickets.router)
 api_router.include_router(theme_preferences.router)
 api_router.include_router(locations.router, dependencies=[Depends(require_service("attendance"))])
 api_router.include_router(performance.router)
+api_router.include_router(people_growth.router)
 api_router.include_router(hiring.router, dependencies=[Depends(require_service("hiring"))])
 api_router.include_router(hiring_public.router)
 api_router.include_router(automation.router)

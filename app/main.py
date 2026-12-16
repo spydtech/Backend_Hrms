@@ -1031,6 +1031,23 @@ async def _location_event_loop():
         await location_event_publisher.close()
 
 
+async def _social_promotion_loop():
+    from app.db.session import SessionLocal
+    from app.services import platform_social_service as social
+
+    while True:
+        try:
+            async with SessionLocal() as session:
+                await social.publish_due(session)
+                await social.run_auto_promotion(session)
+                await session.commit()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Social promotion loop failed")
+        await asyncio.sleep(60)
+
+
 async def _n8n_onboarding_loop():
     import httpx
     from app.db.session import SessionLocal
@@ -1128,6 +1145,7 @@ async def lifespan(_: FastAPI):
 
     tasks.append(asyncio.create_task(_location_event_loop()))
     tasks.append(asyncio.create_task(_n8n_onboarding_loop()))
+    tasks.append(asyncio.create_task(_social_promotion_loop()))
     if settings.KAFKA_BOOTSTRAP_SERVERS:
         logger.info("Employee location Kafka publisher started")
     else:

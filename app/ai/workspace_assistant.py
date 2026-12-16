@@ -1,11 +1,13 @@
 import re
 from datetime import date
 
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import company_has_active_service
 from app.models.attendance import Attendance
+from app.models.department import Department
+from app.models.employee_org import EmployeeOrg
 from app.models.holiday import Holiday
 from app.models.leave import LeaveApplication, LeaveType
 from app.models.payroll import PayrollRun, Payslip
@@ -66,9 +68,60 @@ _HELP = (
 def _intent(question: str) -> str | None:
     normalized = re.sub(r"[^\w\s]", "", question.casefold())
     normalized = " ".join(normalized.split())
+    if ("leave" in normalized or "leaves" in normalized) and any(
+        phrase in normalized
+        for phrase in ("balance", "remaining", "left", "how many", "available")
+    ):
+        return "leave_balance"
+    if any(term in normalized for term in ("attrition", "turnover")) and "department" in normalized:
+        return "department_attrition"
     return next(
         (intent for intent, aliases in _ALIASES.items() if normalized in aliases),
         None,
+    )
+
+
+async def _department_workforce_snapshot(
+    session: AsyncSession, company_id: int
+) -> str:
+    rows = (await session.execute(
+        select(
+            Department.name,
+            func.count(EmployeeOrg.user_id),
+            func.sum(
+                case(
+                    (User.is_active.is_(True) & EmployeeOrg.is_active.is_(True), 1),
+                    else_=0,
+                )
+            ),
+        )
+        .select_from(EmployeeOrg)
+        .join(User, User.id == EmployeeOrg.user_id)
+        .join(Department, Department.id == EmployeeOrg.department_id)
+        .where(
+            EmployeeOrg.company_id == company_id,
+            User.role != UserRole.super_admin,
+        )
+        .group_by(Department.name)
+        .order_by(Department.name)
+    )).all()
+    if not rows:
+        return (
+            "There are no employee-to-department assignments to report. "
+            "Assign employees to departments first."
+        )
+    lines = []
+    for department, total, active in rows:
+        total, active = int(total or 0), int(active or 0)
+        lines.append(
+            f"- {department}: {active} active, {max(0, total - active)} inactive "
+            f"of {total} mapped employees"
+        )
+    return (
+        "Current workforce status by department:\n"
+        + "\n".join(lines)
+        + "\nThis is an inactive-employee snapshot, not an attrition rate: "
+        "separation dates are not recorded in the system."
     )
 
 
@@ -89,6 +142,14 @@ async def answer_workspace_question(
             "Open Apply Leave in your employee workspace, complete the request, "
             "and submit it for review. Use My leave requests here to check recent statuses."
         )
+    elif intent == "department_attrition":
+        if user.role not in {
+            UserRole.super_admin, UserRole.company_admin, UserRole.admin,
+            UserRole.hr_admin, UserRole.hr,
+        }:
+            answer = "Only HR administrators can view workforce information by department."
+        else:
+            answer = await _department_workforce_snapshot(session, company_id)
     elif intent == "request_module":
         answer = (
             "Company administrators can open Account Details > Addons and request "

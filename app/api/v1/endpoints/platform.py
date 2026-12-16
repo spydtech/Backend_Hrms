@@ -1828,6 +1828,39 @@ class OfferResponseRequest(BaseModel):
     status: Literal["interested", "dismissed"]
 
 
+SocialPlatform = Literal["linkedin", "twitter", "facebook"]
+
+
+class _SocialTime(BaseModel):
+    @field_validator("scheduled_at", mode="after", check_fields=False)
+    @classmethod
+    def normalize_time(cls, value):
+        if value is not None and value.utcoffset() is not None:
+            return value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value
+
+
+class SocialPostCreate(_SocialTime):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    content: str = Field(min_length=2, max_length=3000)
+    platforms: list[SocialPlatform] = Field(min_length=1)
+    action: Literal["draft", "schedule", "now"] = "draft"
+    scheduled_at: datetime | None = None
+
+
+class SocialPostUpdate(_SocialTime):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    content: str | None = Field(default=None, min_length=2, max_length=3000)
+    platforms: list[SocialPlatform] | None = Field(default=None, min_length=1)
+    scheduled_at: datetime | None = None
+
+
+class SocialSettingsUpdate(BaseModel):
+    auto_enabled: bool | None = None
+    interval_hours: int | None = Field(default=None, ge=1, le=720)
+    platforms: list[SocialPlatform] | None = Field(default=None, min_length=1)
+
+
 class PlatformPlanCreate(BaseModel):
     name: str = Field(min_length=2, max_length=100)
     code: str = Field(min_length=2, max_length=50, pattern=r"^[a-z0-9_-]+$")
@@ -2484,6 +2517,82 @@ async def update_platform_offer(
 @router.get("/offers/{offer_id}/responses")
 async def list_offer_responses(offer_id: int, _: SuperAdmin, svc: PlatformServiceDep):
     return {"data": await svc.list_offer_responses(offer_id)}
+
+
+@router.get("/social/overview")
+async def social_overview(_: SuperAdmin, session: DbSession):
+    from app.services import platform_social_service as social
+
+    return {"data": {
+        "channels": social.channel_status(),
+        "settings": await social.read_settings(session),
+        "posts": await social.list_posts(session),
+    }}
+
+
+@router.post("/social/posts", status_code=201)
+async def create_social_post(payload: SocialPostCreate, actor: SuperAdmin, session: DbSession):
+    from app.services import platform_social_service as social
+
+    post = await social.create_post(session, payload.model_dump(), actor.id)
+    await session.commit()
+    return {"data": post}
+
+
+@router.patch("/social/posts/{post_id}")
+async def update_social_post(
+    post_id: int, payload: SocialPostUpdate, _: SuperAdmin, session: DbSession,
+):
+    from app.services import platform_social_service as social
+
+    post = await social.update_post(session, post_id, payload.model_dump(exclude_unset=True))
+    await session.commit()
+    return {"data": post}
+
+
+@router.delete("/social/posts/{post_id}")
+async def delete_social_post(post_id: int, _: SuperAdmin, session: DbSession):
+    from app.services import platform_social_service as social
+
+    await social.delete_post(session, post_id)
+    await session.commit()
+    return {"data": {"deleted": True}}
+
+
+@router.post("/social/posts/{post_id}/publish")
+async def publish_social_post(post_id: int, _: SuperAdmin, session: DbSession):
+    from app.services import platform_social_service as social
+
+    post = await social.publish_by_id(session, post_id)
+    await session.commit()
+    return {"data": post}
+
+
+@router.put("/social/settings")
+async def update_social_settings(payload: SocialSettingsUpdate, _: SuperAdmin, session: DbSession):
+    from app.services import platform_social_service as social
+
+    data = await social.update_settings(session, payload.model_dump(exclude_unset=True))
+    await session.commit()
+    return {"data": data}
+
+
+@router.post("/social/generate")
+async def generate_social_copy(_: SuperAdmin, session: DbSession):
+    from app.services import platform_social_service as social
+
+    content = await social.generate_promo(session, advance=True)
+    await session.commit()
+    return {"data": {"content": content}}
+
+
+@router.post("/social/auto-run")
+async def run_social_auto_promotion(_: SuperAdmin, session: DbSession):
+    from app.services import platform_social_service as social
+
+    post = await social.run_auto_promotion(session, force=True)
+    await session.commit()
+    return {"data": post}
 
 
 @router.get("/my-offers")

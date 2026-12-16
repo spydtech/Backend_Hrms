@@ -518,6 +518,8 @@ from app.models.employee_location import (
 )
 from app.models.performance_review import PerformanceReview
 from app.models.platform_offer import CompanyOfferResponse, PlatformOffer
+from app.models.platform_social import PlatformSocialPost, PlatformSocialSettings
+from app.models.people_growth import EmployeeFeedback, EmployeeObjective, EmployeeSkill, InternalTalentRole
 from app.models.company_module_access import CompanyModuleAccess
 from app.models.ai_document import AIDocument
 
@@ -567,4 +569,10 @@ __all__ = [
     "PerformanceReview",
     "PlatformOffer",
     "CompanyOfferResponse",
+    "PlatformSocialPost",
+    "PlatformSocialSettings",
+    "EmployeeSkill",
+    "EmployeeObjective",
+    "EmployeeFeedback",
+    "InternalTalentRole",
 ]
