@@ -384,6 +384,7 @@ class ConnectionManager:
         self.active: dict[int, list[WebSocket]] = {}
         # callee_id -> {caller_ids with OUTSTANDING (unanswered) offers}
         self.pending_offers: dict[int, set[int]] = {}
+        self.pending_sockets: dict[tuple[int, int], set[WebSocket]] = {}
 
     async def connect(self, user_id: int, ws: WebSocket) -> None:
         await ws.accept()
@@ -414,6 +415,7 @@ class ConnectionManager:
 
     def clear_pending_both(self, a: int, b: int) -> None:
         for k, other in ((a, b), (b, a)):
+            self.pending_sockets.pop((k, other), None)
             s = self.pending_offers.get(k)
             if s:
                 s.discard(other)
@@ -421,10 +423,59 @@ class ConnectionManager:
                     self.pending_offers.pop(k, None)
 
     def pop_pending_for_target(self, target_id: int) -> list[int]:
-        return list(self.pending_offers.pop(target_id, set()))
+        callers = list(self.pending_offers.pop(target_id, set()))
+        for caller in callers:
+            self.pending_sockets.pop((target_id, caller), None)
+        return callers
+
+    async def send_offer(self, callee_id: int, caller_id: int, message: dict) -> bool:
+        sockets = set(self.active.get(callee_id, []))
+        if not sockets:
+            return False
+        self.add_pending(callee_id, caller_id)
+        self.pending_sockets[(callee_id, caller_id)] = sockets.copy()
+        delivered = False
+        for ws in sockets:
+            try:
+                await ws.send_text(json.dumps(message))
+                delivered = True
+            except Exception:
+                logger.warning("Failed to deliver call offer to user %s", callee_id)
+                pending = self.pending_sockets.get((callee_id, caller_id))
+                if pending is not None:
+                    pending.discard(ws)
+        pending = self.pending_sockets.get((callee_id, caller_id))
+        if pending is not None and not pending:
+            self.clear_pending_both(callee_id, caller_id)
+        return delivered
+
+    async def respond_to_offer(self, callee_id: int, caller_id: int, ws: WebSocket, message: dict) -> None:
+        pending = self.pending_sockets.get((callee_id, caller_id))
+        if pending is None or ws not in pending:
+            return
+        pending.remove(ws)
+        if message["type"] == "reject" and message.get("reason") in ("busy", "accept-failed") and pending:
+            return
+        other_sockets = list(pending)
+        self.clear_pending_both(callee_id, caller_id)
+        reason = "answered-elsewhere" if message["type"] == "answer" else "declined-elsewhere"
+        notice = json.dumps({"type": "end", "from": caller_id, "reason": reason})
+        for other in other_sockets:
+            try:
+                await other.send_text(notice)
+            except Exception:
+                logger.warning("Failed to dismiss another call window for user %s", callee_id)
+        await self.send_to(caller_id, message)
 
     async def handle_disconnect(self, user_id: int, ws: WebSocket) -> None:
         self.disconnect(user_id, ws)
+        for (callee_id, caller_id), sockets in list(self.pending_sockets.items()):
+            if callee_id != user_id or ws not in sockets:
+                continue
+            sockets.remove(ws)
+            if not sockets:
+                self.clear_pending_both(callee_id, caller_id)
+                await self.send_to(caller_id, {"type": "end", "from": user_id, "reason": "peer-disconnected"})
         if user_id in self.active:
             return
 
@@ -435,10 +486,8 @@ class ConnectionManager:
         # If we were a caller with outstanding offers, tell callees
         for callee_id, callers in list(self.pending_offers.items()):
             if user_id in callers:
-                callers.discard(user_id)
+                self.clear_pending_both(callee_id, user_id)
                 await self.send_to(callee_id, {"type": "end", "from": user_id, "reason": "caller-disconnected"})
-                if not callers:
-                    self.pending_offers.pop(callee_id, None)
 
 
 manager = ConnectionManager()
@@ -505,7 +554,11 @@ async def chat_signaling_ws(
                 for m in members:
                     if m == user_id:
                         continue
-                    await manager.send_to(m, data)
+                    if msg_type == "offer":
+                        if not await manager.send_offer(m, user_id, data):
+                            await manager.send_to(user_id, {"type": "unavailable", "from": m})
+                    else:
+                        await manager.send_to(m, data)
                 continue
 
             # ── 1:1 (existing behaviour) ──
@@ -522,14 +575,14 @@ async def chat_signaling_ws(
                     continue
 
             data["from"] = user_id
-            delivered = await manager.send_to(target_id, data)
-
             if msg_type == "offer":
-                if delivered:
-                    manager.add_pending(target_id, user_id)
-                else:
+                if not await manager.send_offer(target_id, user_id, data):
                     await manager.send_to(user_id, {"type": "unavailable", "from": target_id})
-            elif msg_type in ("answer", "reject", "end"):
+            elif msg_type in ("answer", "reject"):
+                await manager.respond_to_offer(user_id, target_id, websocket, data)
+            else:
+                await manager.send_to(target_id, data)
+            if msg_type == "end":
                 manager.clear_pending_both(user_id, target_id)
 
     except WebSocketDisconnect:

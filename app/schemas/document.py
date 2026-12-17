@@ -17,3 +17,7 @@ class DocumentRead(BaseModel):
     fileName: str | None = None
     image: str | None = None
     uploaded_at: datetime | None = None
+    review_status: str = "pending"
+    review_comment: str | None = None
+    reviewed_at: datetime | None = None
+    reviewed_by: int | None = None

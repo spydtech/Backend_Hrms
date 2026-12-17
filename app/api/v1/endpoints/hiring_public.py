@@ -413,16 +413,19 @@ async def accept_offer(
     app_res = await session.execute(
         select(Application)
         .where(Application.status_token == token)
+        .with_for_update()
         .options(selectinload(Application.offers))
     )
     app_obj = app_res.scalar_one_or_none()
     if not app_obj or not app_obj.offers:
         raise HTTPException(404, "Offer not found")
     await _require_hiring_service(session, app_obj.company_id)
+    if app_obj.stage == "hired":
+        raise HTTPException(409, "Application has already been hired")
 
     offer = app_obj.offers[0]
     offer.status = "accepted"
-    app_obj.stage = "hired"
+    app_obj.stage = "offer"
     await session.commit()
     return {"success": True, "message": "Offer accepted"}
 
@@ -435,12 +438,15 @@ async def decline_offer(
     app_res = await session.execute(
         select(Application)
         .where(Application.status_token == token)
+        .with_for_update()
         .options(selectinload(Application.offers))
     )
     app_obj = app_res.scalar_one_or_none()
     if not app_obj or not app_obj.offers:
         raise HTTPException(404, "Offer not found")
     await _require_hiring_service(session, app_obj.company_id)
+    if app_obj.stage == "hired":
+        raise HTTPException(409, "Application has already been hired")
 
     offer = app_obj.offers[0]
     offer.status = "declined"

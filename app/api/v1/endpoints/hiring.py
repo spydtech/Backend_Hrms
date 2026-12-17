@@ -576,6 +576,7 @@ from app.models.hiring import (
     Application, Candidate, Interview, JobOpening, Offer, Onboarding,
 )
 from app.models.user import UserRole
+from app.models.preboarding import PreboardingDocument, PreboardingInvite
 from app.services.hiring_service import (
     autopost_job,
     build_applications_excel,
@@ -843,6 +844,9 @@ async def create_application(
     if not _is_hr(current_user):
         raise ForbiddenError("HR only")
 
+    if payload.stage.strip().lower() == "hired":
+        raise HTTPException(400, "Use the hire action after document verification.")
+
     # Validate Job belongs to company
     job_res = await session.execute(
         select(JobOpening).where(
@@ -887,16 +891,21 @@ async def update_stage(
 ):
     if not _is_hr(current_user):
         raise ForbiddenError("HR only")
+    if payload.stage.strip().lower() == "hired":
+        raise HTTPException(400, "Use the hire action after document verification.")
 
     result = await session.execute(
         select(Application).where(
             Application.id == app_id,
             Application.company_id == company.id,  # ✅
-        )
+        ).with_for_update()
     )
     app_obj = result.scalar_one_or_none()
     if not app_obj:
         raise NotFoundError("Application not found in your company")
+
+    if app_obj.stage == "hired":
+        raise HTTPException(409, "Application has already been hired.")
 
     app_obj.stage = payload.stage
     app_obj.rejected_reason = payload.rejected_reason
@@ -1125,6 +1134,7 @@ async def hire(
             Application.id == app_id,
             Application.company_id == company.id,  # ✅
         )
+        .with_for_update()
         .options(
             selectinload(Application.candidate),
             selectinload(Application.job),
@@ -1135,8 +1145,21 @@ async def hire(
     if not app_obj:
         raise NotFoundError("Application not found in your company")
 
+    if app_obj.stage in ("hired", "rejected"):
+        raise HTTPException(409, "Cannot hire a rejected or already hired application.")
+
+    documents = (await session.execute(
+        select(PreboardingDocument).where(PreboardingDocument.application_id == app_id)
+    )).scalars().all()
+    if not any(doc.category == "identity" and doc.status == "verified" for doc in documents) or any(
+        doc.status != "verified" for doc in documents
+    ):
+        raise HTTPException(409, "Verify an identity document and all submitted documents before hiring.")
     user = await convert_to_employee(session, app_obj)
     app_obj.stage = "hired"
+    invite = await session.get(PreboardingInvite, app_id)
+    if invite:
+        invite.revoked_at = datetime.utcnow()
     await session.commit()
     return {"success": True, "user_id": user.id}
 

@@ -17,6 +17,39 @@ environment or an untracked `.env` file before starting the backend.
 
 ## HRMS features
 
+- HR and administrators can use Core HR → Pre-onboarding verification (or the
+  application’s Document verification tab) to generate a seven-day upload
+  link for a candidate. Share it securely; generating another link invalidates
+  the old one. Candidates can upload PDF, PNG or JPEG files and replace
+  rejected documents. Hiring now requires a verified identity document and
+  every submitted document to be verified; hiring revokes the upload link.
+  This is manual document review, not a third-party background check. Files
+  are stored outside the public uploads directory, by default in the
+  `hrms_private_preboarding` sibling directory; configure
+  `PREBOARDING_PRIVATE_DIR` to a persistent, access-controlled location, and
+  establish backup, retention, access and file-malware-scanning policies before
+  deployment. The new `preboarding_invites` and `preboarding_documents` tables
+  require a reviewed schema rollout and backup. Startup `create_all` creates
+  missing tables when the database user has permission. This workflow applies
+  to hiring applications, not the separate in-memory onboarding form.
+
+- HR and company administrators can review uploaded employee ID documents
+  under Core HR → Document verification. Employees see the verification
+  status and any review note in their profile. Changing a document's ID number
+  or replacing its file resets the review; employees cannot review their own
+  documents. The `document_reviews` table requires a reviewed schema rollout
+  and backup before deployment; startup `create_all` creates missing tables
+  when the database user has permission. Existing uploaded files remain
+  subject to the application's existing upload-serving configuration.
+
+- Website customer (including Talk to us) and investor forms save new enquiries
+  for super admins under Website enquiries. Existing messages sent by email are
+  not imported. The public endpoint stores submissions but does not send email
+  notifications. The `website_enquiries` table requires a reviewed schema
+  rollout and backup before deployment; startup `create_all` creates missing
+  tables where the database user has permission. Configure public endpoint
+  rate limiting and an appropriate retention policy before production use.
+
 - Super admins can create, schedule, pause and publish in-app promotions,
   benefits and advertisements for company administrators. Campaign times are
   stored in UTC; the publisher enters local time. Company responses are recorded
