@@ -381,6 +381,17 @@ def test_n8n_signed_webhook_rejects_replay_and_invalid_signature(monkeypatch):
     )
 
 
+def test_n8n_signature_survives_json_reordering_and_whitespace(monkeypatch):
+    monkeypatch.setattr(social_publisher.settings, "N8N_SOCIAL_WEBHOOK_TOKEN", "webhook-secret")
+    import json
+    payload = {"platform": "linkedin", "content": "RubicHR", "post_id": 1}
+    headers = social_publisher._signed_payload(payload)
+    forwarded = json.dumps({"post_id": 1, "content": "RubicHR", "platform": "linkedin"}, indent=2).encode()
+    assert social_publisher.validate_social_webhook(
+        forwarded, headers["X-RubicHR-Timestamp"], headers["X-RubicHR-Nonce"], headers["X-RubicHR-Signature"],
+    )
+
+
 @pytest.mark.asyncio
 async def test_n8n_pending_post_is_not_retried_and_callback_publishes(monkeypatch):
     engine, factory = await _factory()
@@ -428,6 +439,25 @@ async def test_composer_persists_title_link_hashtags_and_image():
 
 
 @pytest.mark.asyncio
+async def test_image_alt_is_optional_and_generated_from_title_or_content():
+    engine, factory = await _factory()
+    try:
+        async with factory() as session:
+            post = await social.create_post(session, {
+                "content": "Attendance made easy.", "platforms": ["linkedin"],
+                "title": "Attendance demo", "media_url": "https://cdn.example.com/promo.png",
+            }, 1)
+            assert post["media_alt"] == "Attendance demo"
+            other = await social.create_post(session, {
+                "content": "Payroll made easy.", "platforms": ["linkedin"],
+                "media_url": "https://cdn.example.com/payroll.png",
+            }, 1)
+            assert other["media_alt"] == "Payroll made easy."
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_n8n_receives_image_metadata(monkeypatch):
     monkeypatch.setattr(social_publisher.settings, "N8N_SOCIAL_WEBHOOK_URL", "https://n8n.example.test/webhook/social")
     monkeypatch.setattr(social_publisher.settings, "N8N_SOCIAL_WEBHOOK_TOKEN", "test")
@@ -444,6 +474,13 @@ async def test_n8n_receives_image_metadata(monkeypatch):
     assert payload["media_url"] == "https://cdn.example.com/promo.png"
     assert payload["media_alt"] == "Payroll"
     assert payload["post_id"] == 7
+
+
+def test_linkedin_image_title_never_empty():
+    assert social_publisher._linkedin_image_title(None) == "RubicHR"
+    assert social_publisher._linkedin_image_title({"title": "  "}) == "RubicHR"
+    assert social_publisher._linkedin_image_title({"media_alt": "Payroll dashboard"}) == "Payroll dashboard"
+    assert social_publisher._linkedin_image_title({"title": "Payroll", "media_alt": "Dashboard"}) == "Payroll"
 
 
 @pytest.mark.asyncio
@@ -499,3 +536,30 @@ async def test_n8n_scheduler_requires_bearer_token(monkeypatch):
             "data": {"scheduled_processed": 2, "promotion_id": 5},
         }
     session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_n8n_callback_retries_closed_database_transport(monkeypatch):
+    from app.api.v1.endpoints.platform import SocialCallback, social_automation_callback
+    from app.db import session as db_session
+
+    monkeypatch.setattr(social_publisher, "valid_social_callback", lambda post_id, token: True)
+    session = AsyncMock()
+    context = AsyncMock()
+    context.__aenter__.return_value = session
+    factory = lambda: context
+    monkeypatch.setattr(db_session, "SessionLocal", factory)
+    dispose = AsyncMock()
+    from types import SimpleNamespace
+    monkeypatch.setattr(db_session, "engine", SimpleNamespace(dispose=dispose))
+    complete = AsyncMock(side_effect=[
+        RuntimeError("unable to perform operation on <TCPTransport closed=True>; the handler is closed"),
+        {"id": 1, "status": "published"},
+    ])
+    monkeypatch.setattr(social, "complete_n8n_post", complete)
+
+    result = await social_automation_callback(1, SocialCallback(status="published"), "Bearer callback")
+
+    assert result == {"data": {"id": 1, "status": "published"}}
+    assert complete.await_count == 2
+    dispose.assert_awaited_once()

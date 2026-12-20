@@ -2618,18 +2618,27 @@ class SocialCallback(BaseModel):
 
 @router.post("/social/automation/callback/{post_id}")
 async def social_automation_callback(
-    post_id: int, payload: SocialCallback, session: DbSession,
+    post_id: int, payload: SocialCallback,
     authorization: str | None = Header(default=None),
 ):
+    from app.db.session import SessionLocal, engine
     from app.services import platform_social_service as social
     from app.services.social_publisher import valid_social_callback
 
     token = authorization.removeprefix("Bearer ") if authorization else None
     if not valid_social_callback(post_id, token):
         raise ForbiddenError("Invalid social callback token")
-    post = await social.complete_n8n_post(session, post_id, payload.status, payload.message)
-    await session.commit()
-    return {"data": post}
+    for attempt in range(2):
+        try:
+            async with SessionLocal() as session:
+                post = await social.complete_n8n_post(session, post_id, payload.status, payload.message)
+                await session.commit()
+            return {"data": post}
+        except RuntimeError as exc:
+            if attempt or "handler is closed" not in str(exc).lower():
+                raise
+            await engine.dispose()
+    raise RuntimeError("Social callback retry exhausted")
 
 
 @router.post("/social/posts", status_code=201)

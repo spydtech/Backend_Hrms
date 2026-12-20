@@ -243,6 +243,11 @@ async def _upload_linkedin_image(client: httpx.AsyncClient, author: str, url: st
     return value["image"]
 
 
+def _linkedin_image_title(extras: dict | None) -> str:
+    extras = extras or {}
+    return (extras.get("title") or extras.get("media_alt") or "RubicHR").strip()[:200] or "RubicHR"
+
+
 async def _post_linkedin(text: str, extras: dict | None = None) -> dict:
     author = _linkedin_author()
     if not settings.LINKEDIN_ACCESS_TOKEN or not author:
@@ -272,7 +277,7 @@ async def _post_linkedin(text: str, extras: dict | None = None) -> dict:
                     "visibility": "PUBLIC",
                     "distribution": {"feedDistribution": "MAIN_FEED", "targetEntities": [], "thirdPartyDistributionChannels": []},
                     "isReshareDisabledByAuthor": False,
-                    **({"content": {"media": {"id": image, "title": extras.get("title") or "",
+                    **({"content": {"media": {"id": image, "title": _linkedin_image_title(extras),
                                                "altText": extras.get("media_alt") or ""}}} if image else {}),
                 } if organization else {
                     "author": author,

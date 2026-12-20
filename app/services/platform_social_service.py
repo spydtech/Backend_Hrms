@@ -79,6 +79,8 @@ def _extras(data: dict) -> dict:
         out["media_url"] = value
     if data.get("media_alt"):
         out["media_alt"] = data["media_alt"].strip()
+    if out.get("media_url") and not out.get("media_alt"):
+        out["media_alt"] = (out.get("title") or (data.get("content") or "").split("\n")[0].strip() or "RubicHR promotional image")[:300]
     if data.get("hashtags"):
         tags = []
         for raw in data["hashtags"]:
