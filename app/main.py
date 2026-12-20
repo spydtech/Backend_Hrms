@@ -1037,10 +1037,11 @@ async def _social_promotion_loop():
 
     while True:
         try:
-            async with SessionLocal() as session:
-                await social.publish_due(session)
-                await social.run_auto_promotion(session)
-                await session.commit()
+            if not settings.N8N_SOCIAL_SCHEDULER_ONLY:
+                async with SessionLocal() as session:
+                    await social.publish_due(session)
+                    await social.run_auto_promotion(session)
+                    await session.commit()
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1237,7 +1238,7 @@ def create_app() -> FastAPI:
     origins = _add_cors(app)
     register_exception_handlers(app)
 
-    for path in ("uploads/chat", "uploads/posts", "uploads/projects"):
+    for path in ("uploads/chat", "uploads/posts", "uploads/projects", "uploads/social"):
         os.makedirs(path, exist_ok=True)
 
     app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")

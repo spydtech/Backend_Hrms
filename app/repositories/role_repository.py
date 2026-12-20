@@ -27,7 +27,7 @@ class RoleRepository:
         return res.scalar_one_or_none()
 
     async def create(self, company_id, *, name, description, kind, perms) -> Role:
-        role = Role(company_id=company_id, name=name, description=description, kind=kind)
+        role = Role(company_id=company_id, name=name, description=description, kind=kind, is_active=True)
         self.session.add(role)
         await self.session.flush()
         for key, allowed in perms.items():

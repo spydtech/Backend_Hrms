@@ -16,7 +16,8 @@ class PlatformSocialPost(Base):
     )
     content: Mapped[str] = mapped_column(Text, nullable=False)
     platforms: Mapped[list] = mapped_column(JSON, nullable=False)
-    # draft | scheduled | published | partial | failed
+    extras: Mapped[dict | None] = mapped_column(JSON)
+    # draft | scheduled | pending | published | partial | failed | demo
     status: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
     source: Mapped[str] = mapped_column(String(8), default="manual", nullable=False)
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime, index=True)

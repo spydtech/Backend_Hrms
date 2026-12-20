@@ -17,6 +17,64 @@ environment or an untracked `.env` file before starting the backend.
 
 ## HRMS features
 
+- Super admins can test Social Hub without credentials by setting
+  `SOCIAL_HUB_DEMO_MODE=true` in the backend environment and restarting it.
+  Manual, scheduled and automatic posts are recorded as `demo`, not published;
+  no social-network request is made. Demo mode overrides live posting even
+  when real credentials are configured. To publish for real, disable demo mode,
+  enable `ENABLE_SOCIAL_POSTING` and configure the appropriate provider
+  credentials. Review pending scheduled posts and auto-promotion settings first:
+  they use the mode active when they run and may publish after demo mode is
+  disabled. Completed demo posts can then be retried explicitly.
+  Configured social credentials are not automatically validated. For LinkedIn,
+  use a member access token. For a company page, set `LINKEDIN_AUTHOR_URN` to
+  `urn:li:organization:<numeric company ID>`; the legacy `urn:li:company:<numeric ID>`
+  is normalized to `organization` automatically. Authorize `w_organization_social`
+  through the LinkedIn Community Management product, and ensure the connected
+  member has an appropriate company-page role. For personal posts use
+  `urn:li:person:<member ID>` and `w_member_social`. The Social Hub verification
+  action checks the token and personal identity, but cannot confirm organization
+  posting access; test a single manual post before enabling automation. Company
+  posts use the versioned `/rest/posts` API; set `LINKEDIN_API_VERSION` if
+  LinkedIn requires a different supported `YYYYMM` version (default `202611`).
+  The example URN in LinkedIn's documentation is not an account identifier.
+  Review posting results before enabling automatic
+  promotion. A LinkedIn HTTP 401 during an automatic promotion pauses further
+  auto-promotion: renew the token, restart the backend, test manually, then
+  re-enable it. The scheduler requires a running backend; failed posts are
+  not automatically retried. Webhooks are not needed to publish posts.
+
+  To publish LinkedIn through n8n, import
+  `docs/n8n/social-publishing-workflow.json` into n8n, activate it, and set
+  `N8N_SOCIAL_WEBHOOK_URL` to its production HTTPS webhook URL and
+  `N8N_SOCIAL_WEBHOOK_TOKEN` to a random secret. Configure that same secret
+  as `RUBICHR_N8N_SOCIAL_TOKEN` in n8n, along with `LINKEDIN_ACCESS_TOKEN`,
+  `LINKEDIN_AUTHOR_URN` (`urn:li:organization:<numeric ID>`) and optionally
+  `LINKEDIN_API_VERSION`. The workflow must be allowed to access those environment
+  variables; do not use the n8n test webhook URL. The backend scheduler still
+  selects due posts, while n8n performs LinkedIn publishing and returns its
+  result. Other selected channels keep their direct/Buffer integration. The
+  backend does not fall back to direct LinkedIn publishing when n8n is
+  configured but fails. If an execution is uncertain, inspect n8n and LinkedIn
+  before manually retrying, to avoid duplicate posts. Keep auto-promotion off
+  until a single manual post succeeds.
+  The existing SpydTech LinkedIn workflow accepts signed Social Hub posts at
+  `https://spydtechnology.app.n8n.cloud/webhook/rubichr-social`. Set that value
+  as `N8N_SOCIAL_WEBHOOK_URL`. The backend signs requests and n8n verifies them
+  through `/api/v1/platform/social/automation/validate`; deploy the backend
+  before enabling the integration. The workflow immediately queues a post for
+  email approval and calls back when it is published or rejected. Pending
+  posts cannot be retried from Social Hub while approval is in progress.
+  The composer supports titles, CTA links, hashtags, image uploads (JPEG/PNG/WebP,
+  up to 5 MB), image alt text and a live preview. LinkedIn images are published
+  through n8n after approval; direct LinkedIn company posting also supports
+  images. X direct publishing is text-only; Buffer can receive image URLs.
+  To let n8n own scheduling too, import `docs/n8n/social-scheduler-workflow.json`,
+  set `RUBICHR_API_URL` in n8n to the backend origin (no trailing slash), set
+  `N8N_SOCIAL_SCHEDULER_ONLY=true` in the backend, and activate the workflow.
+  It calls the authenticated scheduler endpoint every minute. The backend
+  scheduler remains enabled by default; disable it only after n8n is active.
+
 - HR and administrators can use Core HR → Pre-onboarding verification (or the
   application’s Document verification tab) to generate a seven-day upload
   link for a candidate. Share it securely; generating another link invalidates

@@ -1,0 +1,11 @@
+{
+  "name": "RubicHR Social Hub - Scheduler",
+  "active": false,
+  "nodes": [
+    {"parameters":{"rule":{"interval":[{"field":"minutes","minutesInterval":1}]}},"id":"schedule","name":"Every minute","type":"n8n-nodes-base.scheduleTrigger","typeVersion":1.2,"position":[0,0]},
+    {"parameters":{"method":"POST","url":"={{ $env.RUBICHR_API_URL }}/api/v1/platform/social/automation/tick","sendHeaders":true,"headerParameters":{"parameters":[{"name":"Authorization","value":"=Bearer {{ $env.RUBICHR_N8N_SOCIAL_TOKEN }}"}]},"options":{}},"id":"tick","name":"Run Social Hub scheduler","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[220,0]}
+  ],
+  "connections":{"Every minute":{"main":[[{"node":"Run Social Hub scheduler","type":"main","index":0}]]}},
+  "settings":{"executionOrder":"v1"},
+  "pinData":{}
+}

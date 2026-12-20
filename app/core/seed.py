@@ -1313,6 +1313,7 @@ async def seed_roles_for_company(session, company_id: int) -> None:
             company_id=company_id, name=role_name,
             description=f"System role: {role_name}",
             kind=RoleKind.system.value,
+            is_active=True,
         )
         session.add(role)
         await session.flush()

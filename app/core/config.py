@@ -535,6 +535,9 @@ class Settings(BaseSettings):
     SUPER_ADMIN_PASSWORD: str
     N8N_ONBOARDING_WEBHOOK_URL: str | None = None
     N8N_WEBHOOK_TOKEN: str | None = None
+    N8N_SOCIAL_WEBHOOK_URL: str | None = None
+    N8N_SOCIAL_WEBHOOK_TOKEN: str | None = None
+    N8N_SOCIAL_SCHEDULER_ONLY: bool = False
     # Comma-separated owner mailboxes that receive tenant payment-due alerts.
     OWNER_NOTIFICATION_EMAILS: str = ""
 
@@ -573,10 +576,12 @@ class Settings(BaseSettings):
 
     # ---- Social posting (optional) ----
     ENABLE_SOCIAL_POSTING: bool = False
+    SOCIAL_HUB_DEMO_MODE: bool = False
     BUFFER_ACCESS_TOKEN: str | None = None
     BUFFER_PROFILE_IDS: str | None = None
     LINKEDIN_ACCESS_TOKEN: str | None = None
     LINKEDIN_AUTHOR_URN: str | None = None
+    LINKEDIN_API_VERSION: str = "202611"
     TWITTER_BEARER_TOKEN: str | None = None
 
     # PUBLIC_CAREERS_URL: str = "http://localhost:5173/careers"

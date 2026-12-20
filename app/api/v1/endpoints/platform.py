@@ -1693,9 +1693,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from decimal import Decimal
+from secrets import compare_digest
 from typing import Literal
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, File, Header, Query, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from urllib.parse import urlsplit
 from sqlalchemy import select
@@ -1846,6 +1847,11 @@ class SocialPostCreate(_SocialTime):
     platforms: list[SocialPlatform] = Field(min_length=1)
     action: Literal["draft", "schedule", "now"] = "draft"
     scheduled_at: datetime | None = None
+    title: str | None = Field(default=None, max_length=150)
+    hashtags: list[str] = Field(default_factory=list, max_length=10)
+    link_url: str | None = Field(default=None, max_length=1000)
+    media_url: str | None = Field(default=None, max_length=2000)
+    media_alt: str | None = Field(default=None, max_length=300)
 
 
 class SocialPostUpdate(_SocialTime):
@@ -1853,6 +1859,11 @@ class SocialPostUpdate(_SocialTime):
     content: str | None = Field(default=None, min_length=2, max_length=3000)
     platforms: list[SocialPlatform] | None = Field(default=None, min_length=1)
     scheduled_at: datetime | None = None
+    title: str | None = Field(default=None, max_length=150)
+    hashtags: list[str] | None = Field(default=None, max_length=10)
+    link_url: str | None = Field(default=None, max_length=1000)
+    media_url: str | None = Field(default=None, max_length=2000)
+    media_alt: str | None = Field(default=None, max_length=300)
 
 
 class SocialSettingsUpdate(BaseModel):
@@ -2527,7 +2538,98 @@ async def social_overview(_: SuperAdmin, session: DbSession):
         "channels": social.channel_status(),
         "settings": await social.read_settings(session),
         "posts": await social.list_posts(session),
+        "funnel": await social.marketing_funnel(session),
     }}
+
+
+@router.post("/social/linkedin/verify")
+async def verify_linkedin(_: SuperAdmin):
+    from app.services.social_publisher import verify_linkedin_connection
+
+    return {"data": await verify_linkedin_connection()}
+
+
+@router.post("/social/media")
+async def upload_social_media(request: Request, _: SuperAdmin, file: UploadFile = File(...)):
+    from pathlib import Path
+    from uuid import uuid4
+
+    allowed = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+    extension = allowed.get(file.content_type)
+    if not extension:
+        raise BadRequestError("Upload a JPEG, PNG or WebP image")
+    content = await file.read(5 * 1024 * 1024 + 1)
+    if len(content) > 5 * 1024 * 1024:
+        raise BadRequestError("Images must be at most 5 MB")
+    if not content:
+        raise BadRequestError("The image is empty")
+    valid = (
+        extension == ".jpg" and content.startswith(b"\xff\xd8\xff")
+        or extension == ".png" and content.startswith(b"\x89PNG\r\n\x1a\n")
+        or extension == ".webp" and content.startswith(b"RIFF") and content[8:12] == b"WEBP"
+    )
+    if not valid:
+        raise BadRequestError("The uploaded file does not match its image type")
+    folder = Path("uploads/social")
+    folder.mkdir(parents=True, exist_ok=True)
+    filename = f"{uuid4().hex}{extension}"
+    (folder / filename).write_bytes(content)
+    return {"data": {"url": f"{str(request.base_url).rstrip('/')}/uploads/social/{filename}"}}
+
+
+@router.post("/social/automation/tick")
+async def social_automation_tick(session: DbSession, authorization: str | None = Header(default=None)):
+    from app.services import platform_social_service as social
+
+    expected = settings.N8N_SOCIAL_WEBHOOK_TOKEN
+    if not expected or not authorization or not compare_digest(
+        authorization.encode(), f"Bearer {expected}".encode(),
+    ):
+        raise ForbiddenError("Invalid social automation token")
+    published = await social.publish_due(session)
+    promotion = await social.run_auto_promotion(session)
+    await session.commit()
+    return {"data": {"scheduled_processed": published, "promotion_id": promotion["id"] if promotion else None}}
+
+
+@router.post("/social/automation/validate")
+async def validate_social_webhook(
+    request: Request,
+    timestamp: str | None = Header(default=None, alias="X-RubicHR-Timestamp"),
+    nonce: str | None = Header(default=None, alias="X-RubicHR-Nonce"),
+    signature: str | None = Header(default=None, alias="X-RubicHR-Signature"),
+):
+    from app.services.social_publisher import validate_social_webhook
+
+    return {"valid": validate_social_webhook(await request.body(), timestamp, nonce, signature)}
+
+
+@router.post("/social/n8n/probe")
+async def probe_social_webhook(_: SuperAdmin):
+    from app.services.social_publisher import probe_n8n_webhook
+
+    return {"data": await probe_n8n_webhook()}
+
+
+class SocialCallback(BaseModel):
+    status: Literal["published", "failed", "rejected"]
+    message: str | None = Field(default=None, max_length=300)
+
+
+@router.post("/social/automation/callback/{post_id}")
+async def social_automation_callback(
+    post_id: int, payload: SocialCallback, session: DbSession,
+    authorization: str | None = Header(default=None),
+):
+    from app.services import platform_social_service as social
+    from app.services.social_publisher import valid_social_callback
+
+    token = authorization.removeprefix("Bearer ") if authorization else None
+    if not valid_social_callback(post_id, token):
+        raise ForbiddenError("Invalid social callback token")
+    post = await social.complete_n8n_post(session, post_id, payload.status, payload.message)
+    await session.commit()
+    return {"data": post}
 
 
 @router.post("/social/posts", status_code=201)

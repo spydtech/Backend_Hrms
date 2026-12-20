@@ -1,0 +1,24 @@
+{
+  "name": "RubicHR Social Hub - LinkedIn publishing",
+  "active": false,
+  "nodes": [
+    {"parameters":{"httpMethod":"POST","path":"rubichr-social","responseMode":"responseNode","options":{}},"id":"webhook","name":"Social Hub webhook","type":"n8n-nodes-base.webhook","typeVersion":2,"position":[0,0],"webhookId":"rubichr-social"},
+    {"parameters":{"jsCode":"const request = $input.first().json; const payload = request.body || request; const headers = request.headers || {}; const expected = $env.RUBICHR_N8N_SOCIAL_TOKEN; const authorization = headers.authorization || headers.Authorization || ''; const valid = Boolean(expected && authorization === `Bearer ${expected}`); return [{json:{authorized:valid, payload}}];"},"id":"auth","name":"Validate webhook token","type":"n8n-nodes-base.code","typeVersion":2,"position":[220,0]},
+    {"parameters":{"conditions":{"boolean":[{"value1":"={{ $json.authorized }}","value2":true}]} },"id":"auth-check","name":"Authorized?","type":"n8n-nodes-base.if","typeVersion":2,"position":[440,0]},
+    {"parameters":{"respondWith":"json","responseBody":"={{ { posted: false, error_code: 'n8n_authentication_failed' } }}","options":{"responseCode":401}},"id":"unauthorized","name":"Unauthorized","type":"n8n-nodes-base.respondToWebhook","typeVersion":1,"position":[660,160]},
+    {"parameters":{"jsCode":"const p = $input.first().json.payload; if (p.platform !== 'linkedin' || typeof p.content !== 'string' || !p.content.trim() || p.content.length > 3000) throw new Error('Invalid LinkedIn post'); const configured = $env.LINKEDIN_AUTHOR_URN; if (configured && p.author && p.author !== configured) throw new Error('LinkedIn author mismatch'); const author = configured || p.author; if (!/^urn:li:organization:\\d+$/.test(author || '')) throw new Error('Configure a company organization URN'); if (!$env.LINKEDIN_ACCESS_TOKEN) throw new Error('Configure LinkedIn access token'); return [{json:{author, commentary:p.content, visibility:'PUBLIC', distribution:{feedDistribution:'MAIN_FEED',targetEntities:[],thirdPartyDistributionChannels:[]},lifecycleState:'PUBLISHED',isReshareDisabledByAuthor:false}}];"},"id":"prepare","name":"Prepare LinkedIn post","type":"n8n-nodes-base.code","typeVersion":2,"position":[660,0]},
+    {"parameters":{"method":"POST","url":"https://api.linkedin.com/rest/posts","sendHeaders":true,"headerParameters":{"parameters":[{"name":"Authorization","value":"=Bearer {{ $env.LINKEDIN_ACCESS_TOKEN }}"},{"name":"Linkedin-Version","value":"={{ $env.LINKEDIN_API_VERSION || '202611' }}"},{"name":"X-Restli-Protocol-Version","value":"2.0.0"}]},"sendBody":true,"specifyBody":"json","jsonBody":"={{ $json }}","options":{"response":{"response":{"fullResponse":true,"neverError":true}}}},"id":"linkedin","name":"Publish LinkedIn post","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[880,0]},
+    {"parameters":{"jsCode":"const r = $input.first().json; const status = r.statusCode || r.status || 0; const headers = r.headers || {}; const id = headers['x-restli-id'] || headers['X-Restli-Id']; if (status >= 200 && status < 300 && id) return [{json:{posted:true,id}}]; const code = status === 401 ? 'authentication_failed' : status === 403 ? 'insufficient_permissions' : 'n8n_failed'; return [{json:{posted:false,error_code:code}}];"},"id":"result","name":"Normalize publishing result","type":"n8n-nodes-base.code","typeVersion":2,"position":[1100,0]},
+    {"parameters":{"respondWith":"json","responseBody":"={{ $json }}","options":{}},"id":"response","name":"Return publishing result","type":"n8n-nodes-base.respondToWebhook","typeVersion":1,"position":[1320,0]}
+  ],
+  "connections":{
+    "Social Hub webhook":{"main":[[{"node":"Validate webhook token","type":"main","index":0}]]},
+    "Validate webhook token":{"main":[[{"node":"Authorized?","type":"main","index":0}]]},
+    "Authorized?":{"main":[[{"node":"Prepare LinkedIn post","type":"main","index":0}],[{"node":"Unauthorized","type":"main","index":0}]]},
+    "Prepare LinkedIn post":{"main":[[{"node":"Publish LinkedIn post","type":"main","index":0}]]},
+    "Publish LinkedIn post":{"main":[[{"node":"Normalize publishing result","type":"main","index":0}]]},
+    "Normalize publishing result":{"main":[[{"node":"Return publishing result","type":"main","index":0}]]}
+  },
+  "settings":{"executionOrder":"v1"},
+  "pinData":{}
+}
