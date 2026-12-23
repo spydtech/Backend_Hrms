@@ -69,6 +69,8 @@ environment or an untracked `.env` file before starting the backend.
   up to 5 MB), image alt text and a live preview. LinkedIn images are published
   through n8n after approval; direct LinkedIn company posting also supports
   images. X direct publishing is text-only; Buffer can receive image URLs.
+  Set `SOCIAL_HUB_PUBLIC_URL=https://api.rubichr.com` in production if the
+  backend is behind a proxy; uploaded images must be reachable by n8n over HTTPS.
   To let n8n own scheduling too, import `docs/n8n/social-scheduler-workflow.json`,
   set `RUBICHR_API_URL` in n8n to the backend origin (no trailing slash), set
   `N8N_SOCIAL_SCHEDULER_ONLY=true` in the backend, and activate the workflow.

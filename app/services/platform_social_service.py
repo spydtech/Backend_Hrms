@@ -52,6 +52,35 @@ def _clean_platforms(platforms) -> list[str]:
     return cleaned
 
 
+def social_media_url(request_base: str, filename: str) -> str:
+    from urllib.parse import urljoin
+
+    base = (settings.SOCIAL_HUB_PUBLIC_URL or "").strip() or request_base
+    parsed = urlsplit(base)
+    if parsed.hostname and parsed.hostname not in {"localhost", "127.0.0.1"} and parsed.hostname.endswith(".local"):
+        raise BadRequestError("Configure SOCIAL_HUB_PUBLIC_URL with the public backend origin")
+    if settings.SOCIAL_HUB_PUBLIC_URL and parsed.hostname:
+        try:
+            address = ipaddress.ip_address(parsed.hostname)
+        except ValueError:
+            pass
+        else:
+            if not address.is_global:
+                raise BadRequestError("Configure SOCIAL_HUB_PUBLIC_URL with the public backend origin")
+    if not settings.SOCIAL_HUB_PUBLIC_URL and parsed.hostname in {"localhost", "127.0.0.1"}:
+        if settings.is_production:
+            base = "https://api.rubichr.com/"
+    if not settings.SOCIAL_HUB_PUBLIC_URL and parsed.hostname and parsed.hostname != "localhost":
+        try:
+            address = ipaddress.ip_address(parsed.hostname)
+        except ValueError:
+            pass
+        else:
+            if not address.is_global and parsed.hostname != "127.0.0.1" and settings.is_production:
+                base = "https://api.rubichr.com/"
+    return urljoin(base.rstrip("/") + "/", f"uploads/social/{filename}")
+
+
 def _extras(data: dict) -> dict:
     out = {}
     if data.get("title"):
@@ -70,12 +99,15 @@ def _extras(data: dict) -> dict:
             raise BadRequestError("Image URL must be publicly accessible over HTTPS")
         if parsed.hostname.endswith(".local"):
             raise BadRequestError("Image URL must be publicly accessible, not localhost")
-        try:
-            if not local_upload and not ipaddress.ip_address(parsed.hostname).is_global:
-                raise BadRequestError("Image URL must be publicly accessible")
-        except ValueError:
-            if not local_upload and parsed.hostname.startswith(("10.", "192.168.", "172.")):
-                raise BadRequestError("Image URL must be publicly accessible")
+        if not local_upload:
+            try:
+                address = ipaddress.ip_address(parsed.hostname)
+            except ValueError:
+                if parsed.hostname.startswith(("10.", "192.168.", "172.")):
+                    raise BadRequestError("Image URL must be publicly accessible")
+            else:
+                if not address.is_global:
+                    raise BadRequestError("Image URL must be publicly accessible")
         out["media_url"] = value
     if data.get("media_alt"):
         out["media_alt"] = data["media_alt"].strip()

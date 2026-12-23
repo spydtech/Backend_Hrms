@@ -483,6 +483,18 @@ def test_linkedin_image_title_never_empty():
     assert social_publisher._linkedin_image_title({"title": "Payroll", "media_alt": "Dashboard"}) == "Payroll"
 
 
+def test_social_upload_uses_public_origin_in_production(monkeypatch):
+    monkeypatch.setattr(social.settings, "SOCIAL_HUB_PUBLIC_URL", None)
+    monkeypatch.setattr(social.settings, "ENVIRONMENT", "production")
+    assert social.social_media_url("http://127.0.0.1:8000/", "image.png") == "https://api.rubichr.com/uploads/social/image.png"
+    monkeypatch.setattr(social.settings, "SOCIAL_HUB_PUBLIC_URL", "https://api.rubichr.com")
+    assert social.social_media_url("http://10.0.0.2:8000/", "image.png") == "https://api.rubichr.com/uploads/social/image.png"
+
+
+def test_public_hostname_is_not_rejected_as_private():
+    assert social._extras({"media_url": "https://api.rubichr.com/uploads/social/image.png"})["media_url"] == "https://api.rubichr.com/uploads/social/image.png"
+
+
 @pytest.mark.asyncio
 async def test_n8n_failure_does_not_fall_back_to_direct_publishing(monkeypatch):
     monkeypatch.setattr(social_publisher.settings, "ENABLE_SOCIAL_POSTING", True)

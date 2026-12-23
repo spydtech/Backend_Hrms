@@ -2553,6 +2553,7 @@ async def verify_linkedin(_: SuperAdmin):
 async def upload_social_media(request: Request, _: SuperAdmin, file: UploadFile = File(...)):
     from pathlib import Path
     from uuid import uuid4
+    from app.services.platform_social_service import social_media_url
 
     allowed = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
     extension = allowed.get(file.content_type)
@@ -2574,7 +2575,7 @@ async def upload_social_media(request: Request, _: SuperAdmin, file: UploadFile 
     folder.mkdir(parents=True, exist_ok=True)
     filename = f"{uuid4().hex}{extension}"
     (folder / filename).write_bytes(content)
-    return {"data": {"url": f"{str(request.base_url).rstrip('/')}/uploads/social/{filename}"}}
+    return {"data": {"url": social_media_url(str(request.base_url), filename)}}
 
 
 @router.post("/social/automation/tick")
@@ -2621,24 +2622,20 @@ async def social_automation_callback(
     post_id: int, payload: SocialCallback,
     authorization: str | None = Header(default=None),
 ):
-    from app.db.session import SessionLocal, engine
+    from app.db.session import SessionLocal, retry_closed_transport
     from app.services import platform_social_service as social
     from app.services.social_publisher import valid_social_callback
 
     token = authorization.removeprefix("Bearer ") if authorization else None
     if not valid_social_callback(post_id, token):
         raise ForbiddenError("Invalid social callback token")
-    for attempt in range(2):
-        try:
-            async with SessionLocal() as session:
-                post = await social.complete_n8n_post(session, post_id, payload.status, payload.message)
-                await session.commit()
-            return {"data": post}
-        except RuntimeError as exc:
-            if attempt or "handler is closed" not in str(exc).lower():
-                raise
-            await engine.dispose()
-    raise RuntimeError("Social callback retry exhausted")
+    async def save():
+        async with SessionLocal() as session:
+            post = await social.complete_n8n_post(session, post_id, payload.status, payload.message)
+            await session.commit()
+        return {"data": post}
+
+    return await retry_closed_transport(save)
 
 
 @router.post("/social/posts", status_code=201)

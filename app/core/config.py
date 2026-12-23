@@ -538,6 +538,7 @@ class Settings(BaseSettings):
     N8N_SOCIAL_WEBHOOK_URL: str | None = None
     N8N_SOCIAL_WEBHOOK_TOKEN: str | None = None
     N8N_SOCIAL_SCHEDULER_ONLY: bool = False
+    SOCIAL_HUB_PUBLIC_URL: str | None = None
     # Comma-separated owner mailboxes that receive tenant payment-due alerts.
     OWNER_NOTIFICATION_EMAILS: str = ""
 
