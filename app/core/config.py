@@ -527,6 +527,7 @@ class Settings(BaseSettings):
         "https://www.rubichr.com",
         "https://rubichr.com",
         "https://api.rubichr.com",
+        ""
     ]
 
 
@@ -587,6 +588,7 @@ class Settings(BaseSettings):
 
     # PUBLIC_CAREERS_URL: str = "http://localhost:5173/careers"
     PUBLIC_CAREERS_URL: str = "https://www.rubichr.com/careers"
+    SOCIAL_HUB_PUBLIC_URL: str | None = "https://api.rubichr.com"
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
