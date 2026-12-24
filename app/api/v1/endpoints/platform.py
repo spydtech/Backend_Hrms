@@ -2055,9 +2055,9 @@ def _plan_data(plan: SubscriptionPlan) -> dict:
 @router.get("/companies", response_model=CompanyListOut)
 async def list_companies(
     _: SuperAdmin, svc: PlatformServiceDep,
-    q: str | None = None, page: int = 1, size: int = 50,
+    q: str | None = None, page: int = 1, size: int = 50, active: bool | None = None,
 ):
-    result = await svc.list_companies(q=q, page=page, size=size)
+    result = await svc.list_companies(q=q, page=page, size=size, active=active)
     return {
         "items": result["items"],
         "page": result["page"],

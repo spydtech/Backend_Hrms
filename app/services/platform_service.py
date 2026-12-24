@@ -3167,11 +3167,13 @@ class PlatformService:
         sub.auto_renew = False
         return sub
 
-    async def list_companies(self, q=None, page=1, size=50):
+    async def list_companies(self, q=None, page=1, size=50, active=None):
         from app.models.company import Company
         from app.models.user import User
 
         stmt = select(Company)
+        if active is not None:
+            stmt = stmt.where(Company.is_active.is_(active))
         if q:
             term = f"%{q.strip()}%"
             stmt = stmt.where(
