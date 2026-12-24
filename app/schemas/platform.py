@@ -804,7 +804,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
 # ── read models ─────────────────────────────────────────────
@@ -854,18 +854,23 @@ class CompanyListOut(BaseModel):
 
 # ── write models ────────────────────────────────────────────
 class CreateCompanyRequest(BaseModel):
-    name: str
-    slug: str | None = None
+    name: str = Field(min_length=1, max_length=150)
+    slug: str | None = Field(default=None, max_length=64)
     domain: str | None = None
-    billing_email: str | None = None
-    billing_phone: str | None = None
+    billing_email: EmailStr | None = None
+    billing_phone: str | None = Field(default=None, max_length=30)
     timezone: str = "Asia/Kolkata"
     currency: str = "INR"
-    plan_id: int
+    plan_id: int = Field(gt=0)
     selected_services: list[str] = Field(default_factory=lambda: ["core_hr"])
-    admin_name: str | None = None
-    admin_email: str | None = None
+    admin_name: str | None = Field(default=None, max_length=150)
+    admin_email: EmailStr | None = None
     admin_password: str | None = None
+
+    @field_validator("name", "slug", "admin_name", mode="before")
+    @classmethod
+    def trim_company_values(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 
 class UpdateCompanyRequest(BaseModel):

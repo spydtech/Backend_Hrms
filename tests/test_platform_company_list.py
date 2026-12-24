@@ -1,7 +1,8 @@
-from app.schemas.platform import CompanyListOut
+from app.schemas.platform import CompanyListOut, CreateCompanyRequest
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import ValidationError
 
 from app.services.platform_service import PlatformService
 
@@ -51,3 +52,17 @@ async def test_company_list_filters_active_status_before_pagination():
     assert result["total"] == 0
     query = str(session.execute.await_args_list[0].args[0])
     assert "companies.is_active IS false" in query
+
+
+def test_company_form_coerces_plan_id_and_normalizes_fields():
+    data = CreateCompanyRequest.model_validate({
+        "name": "  Acme  ", "slug": " acme ", "plan_id": "3",
+        "billing_email": "billing@example.com", "admin_email": "admin@example.com",
+    })
+    assert data.name == "Acme"
+    assert data.slug == "acme"
+    assert data.plan_id == 3
+    with pytest.raises(ValidationError):
+        CreateCompanyRequest.model_validate({"name": "Acme", "plan_id": 0})
+    with pytest.raises(ValidationError):
+        CreateCompanyRequest.model_validate({"name": "Acme", "plan_id": 3, "billing_email": "invalid"})

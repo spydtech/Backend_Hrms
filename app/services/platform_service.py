@@ -2974,6 +2974,8 @@ class PlatformService:
         selected_services = list(data.pop("selected_services", None) or ["core_hr"])
         if not plan_id:
             raise BadRequestError("A subscription plan is required")
+        if not (data.get("name") or "").strip():
+            raise BadRequestError("Company name is required")
         plan = await self.session.get(SubscriptionPlan, int(plan_id))
         if not plan or not plan.is_active:
             raise NotFoundError("Active subscription plan not found")
@@ -2986,6 +2988,8 @@ class PlatformService:
         if slug:
             if len(slug) > 64:
                 raise BadRequestError("Company slug must be 64 characters or fewer")
+            if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
+                raise BadRequestError("Company slug must contain lowercase letters, numbers and single hyphens")
             exists = (await self.session.execute(
                 select(Company.id).where(Company.slug == slug)
             )).scalar_one_or_none()
