@@ -679,7 +679,7 @@
 
 
 from fastapi import APIRouter, status
-from pydantic import BaseModel as _BaseModel
+from pydantic import BaseModel as _BaseModel, Field
 from sqlalchemy import or_, select, func  # ✅ Import func
 
 from app.api.deps import CurrentUser, DbSession, CurrentCompany 
@@ -701,7 +701,7 @@ from app.schemas.employee import (
 
 router = APIRouter(prefix="/employee", tags=["employee"])
 
-HR_ROLES = (UserRole.super_admin, UserRole.hr_admin, UserRole.admin)
+HR_ROLES = (UserRole.super_admin, UserRole.company_admin, UserRole.hr_admin, UserRole.admin)
 
 def _role_prefix(role: UserRole) -> str:
     return {
@@ -883,8 +883,8 @@ async def delete_employee(
     return {"success": True, "message": "Employee deleted"}
 
 class _PasswordChange(_BaseModel):
-    currentPassword: str
-    newPassword: str
+    currentPassword: str | None = None
+    newPassword: str = Field(min_length=8, max_length=72)
     confirmPassword: str | None = None
 
 @router.put("/password/{email}")
@@ -906,11 +906,17 @@ async def update_password(
     if not (is_self or is_hr):
         raise ForbiddenError("You cannot change this user's password")
 
-    if is_self and not verify_password(data.currentPassword, user.hashed_password):
+    if is_self and (not data.currentPassword or not verify_password(data.currentPassword, user.hashed_password)):
         raise UnauthorizedError("Current password is incorrect")
 
     if data.confirmPassword and data.confirmPassword != data.newPassword:
         raise ConflictError("New passwords do not match")
+    if len(data.newPassword.encode()) > 72:
+        raise ConflictError("Password must be at most 72 bytes")
+    if not is_self and user.role in {UserRole.super_admin, UserRole.company_admin} and current_user.role != UserRole.super_admin:
+        raise ForbiddenError("Only a super admin can reset a company administrator password")
+    if not is_self and user.role in {UserRole.admin, UserRole.hr_admin} and current_user.role not in {UserRole.super_admin, UserRole.company_admin}:
+        raise ForbiddenError("Only a company administrator can reset another administrator password")
 
     user.hashed_password = hash_password(data.newPassword)
     await session.commit()

@@ -433,11 +433,12 @@
 
 # app/api/v1/endpoints/auth.py
 from fastapi import APIRouter, status
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DbSession, UserServiceDep
 from app.core.security import create_access_token, hash_password, verify_password
-from app.exceptions import UnauthorizedError
+from app.exceptions import BadRequestError, UnauthorizedError
 from app.models.user import UserRole 
 from app.models.billing import CompanySubscription
 from app.services.tenant_access import company_billing_state, is_payment_admin
@@ -599,16 +600,22 @@ async def update_profile(
 
 @router.post("/change-password", response_model=MessageResponse)
 async def change_password(
-    currentPassword: str,
-    newPassword: str,
+    data: "PasswordChange",
     user: CurrentUser,
     session: DbSession,
 ):
-    if not verify_password(currentPassword, user.hashed_password):
+    if not verify_password(data.currentPassword, user.hashed_password):
         raise UnauthorizedError("Current password is incorrect")
-    user.hashed_password = hash_password(newPassword)
+    if len(data.newPassword.encode()) > 72:
+        raise BadRequestError("Password must be at most 72 bytes")
+    user.hashed_password = hash_password(data.newPassword)
     await session.commit()
     return MessageResponse(message="password updated successfully")
+
+
+class PasswordChange(BaseModel):
+    currentPassword: str = Field(min_length=1)
+    newPassword: str = Field(min_length=8, max_length=72)
 
 
 @router.get("/me", response_model=UserRead)

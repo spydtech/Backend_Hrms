@@ -2152,6 +2152,27 @@ async def get_company_owner(company_id: int, _: SuperAdmin, svc: PlatformService
     }
 
 
+class CompanyAdminPassword(BaseModel):
+    newPassword: str = Field(min_length=8, max_length=72)
+
+
+@router.post("/companies/{company_id}/owner/password")
+async def reset_company_admin_password(
+    company_id: int, payload: CompanyAdminPassword, _: SuperAdmin, svc: PlatformServiceDep, session: DbSession,
+):
+    from app.core.security import hash_password
+
+    if len(payload.newPassword.encode()) > 72:
+        raise BadRequestError("Password must be at most 72 bytes")
+    result = await svc.get_company_owner(company_id)
+    owner = result.get("owner")
+    if not owner:
+        raise NotFoundError("Company administrator not found")
+    owner.hashed_password = hash_password(payload.newPassword)
+    await session.commit()
+    return {"data": {"updated": True}}
+
+
 @router.put("/companies/{company_id}")
 async def update_company(
     company_id: int, payload: UpdateCompanyRequest,
