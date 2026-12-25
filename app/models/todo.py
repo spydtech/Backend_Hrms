@@ -43,6 +43,9 @@ class Todo(Base, CompanyScopedMixin):
         nullable=False,
         index=True,
     )
+    assigned_by: Mapped[int | None] = mapped_column(
+        BIGINT(unsigned=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True,
+    )
 
     project_id: Mapped[Optional[int]] = mapped_column(
         BIGINT(unsigned=True),
@@ -52,6 +55,10 @@ class Todo(Base, CompanyScopedMixin):
     )
 
     text: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    priority: Mapped[str] = mapped_column(String(10), default="medium", server_default="medium", nullable=False)
+    due_date: Mapped[datetime | None] = mapped_column(DateTime)
+    task_status: Mapped[str] = mapped_column(String(15), default="todo", server_default="todo", nullable=False)
     done: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
@@ -69,6 +76,7 @@ class Todo(Base, CompanyScopedMixin):
     user: Mapped["User"] = relationship(
         "User", foreign_keys=[user_id], lazy="selectin"
     )
+    assigner: Mapped["User | None"] = relationship("User", foreign_keys=[assigned_by], lazy="selectin")
     project: Mapped[Optional["Project"]] = relationship(
         "Project", lazy="selectin"
     )

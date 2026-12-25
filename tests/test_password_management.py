@@ -7,6 +7,7 @@ from app.api.v1.endpoints.auth import PasswordChange, change_password
 from app.api.v1.endpoints.employees import _PasswordChange, update_password
 from app.core.security import hash_password, verify_password
 from app.exceptions import ForbiddenError, UnauthorizedError
+from app.exceptions import BadRequestError
 from app.models.user import UserRole
 
 
@@ -43,6 +44,15 @@ async def test_auth_change_accepts_json_body():
     result = await change_password(PasswordChange(currentPassword="OldPassword1", newPassword="NewPassword1"), user, session)
     assert result.message == "password updated successfully"
     assert verify_password("NewPassword1", user.hashed_password)
+
+
+@pytest.mark.asyncio
+async def test_auth_change_rejects_confirmation_mismatch():
+    session = AsyncMock()
+    user = SimpleNamespace(hashed_password=hash_password("OldPassword1"))
+    with pytest.raises(BadRequestError, match="do not match"):
+        await change_password(PasswordChange(currentPassword="OldPassword1", newPassword="NewPassword1", confirmPassword="Mismatch1"), user, session)
+    session.commit.assert_not_awaited()
 
 
 @pytest.mark.asyncio

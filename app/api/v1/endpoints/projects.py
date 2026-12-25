@@ -1608,11 +1608,15 @@ from app.schemas.project_activity import (
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
-HR_ROLES = (UserRole.super_admin, UserRole.hr_admin, UserRole.admin)
+HR_ROLES = (UserRole.super_admin, UserRole.company_admin, UserRole.hr_admin, UserRole.hr, UserRole.admin, UserRole.manager)
 
 
 def _is_hr(user) -> bool:
     return user.role in HR_ROLES
+
+
+def _can_edit_project(user, project) -> bool:
+    return _is_hr(user) or (project.team_lead_id is not None and project.team_lead_id == user.id)
 
 
 async def _validate_relations(
@@ -1787,9 +1791,6 @@ async def update_project(
     current_user: CurrentUser,
     company: CurrentCompany,
 ):
-    if not _is_hr(current_user):
-        raise ForbiddenError("Only HR can update projects")
-
     result = await session.execute(
         select(Project).where(
             Project.id == project_id,
@@ -1799,8 +1800,12 @@ async def update_project(
     project = result.scalar_one_or_none()
     if not project:
         raise NotFoundError("Project not found in your company")
+    if not _can_edit_project(current_user, project):
+        raise ForbiddenError("Only HR, managers or the assigned team lead can update projects")
 
     data = payload.model_dump(exclude_unset=True, by_alias=False)
+    if not _is_hr(current_user) and set(data) - {"progress", "status", "description"}:
+        raise ForbiddenError("Team leads can update project progress, status and description only")
 
     await _validate_relations(
         session,
@@ -1891,6 +1896,8 @@ async def update_project_progress(
     if not project:
         raise NotFoundError("Project not found in your company")
 
+    if not _can_edit_project(current_user, project):
+        raise ForbiddenError("Only HR, managers or the assigned team lead can update project progress")
     old_progress = project.progress
     project.progress = max(0, min(100, int(payload.progress)))
     await session.commit()

@@ -608,6 +608,8 @@ async def change_password(
         raise UnauthorizedError("Current password is incorrect")
     if len(data.newPassword.encode()) > 72:
         raise BadRequestError("Password must be at most 72 bytes")
+    if data.confirmPassword is not None and data.confirmPassword != data.newPassword:
+        raise BadRequestError("New passwords do not match")
     user.hashed_password = hash_password(data.newPassword)
     await session.commit()
     return MessageResponse(message="password updated successfully")
@@ -616,6 +618,7 @@ async def change_password(
 class PasswordChange(BaseModel):
     currentPassword: str = Field(min_length=1)
     newPassword: str = Field(min_length=8, max_length=72)
+    confirmPassword: str | None = None
 
 
 @router.get("/me", response_model=UserRead)

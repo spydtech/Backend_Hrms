@@ -301,7 +301,7 @@ from app.services.project_activity_service import log_team_change_for_project
 
 router = APIRouter(prefix="/teams", tags=["teams"])
 
-HR_ROLES = (UserRole.super_admin, UserRole.hr_admin, UserRole.admin)
+HR_ROLES = (UserRole.super_admin, UserRole.company_admin, UserRole.hr_admin, UserRole.hr, UserRole.admin, UserRole.manager)
 
 
 def _is_hr(user) -> bool:

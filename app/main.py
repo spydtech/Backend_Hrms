@@ -956,6 +956,8 @@ async def _ensure_columns() -> None:
                     ddl = _column_ddl(col)
                     if col.name in ("created_at", "updated_at") and isinstance(col.type, DateTime):
                         ddl += " DEFAULT CURRENT_TIMESTAMP"
+                    if table.name == "todos" and col.name in {"priority", "task_status"}:
+                        ddl += " DEFAULT 'medium'" if col.name == "priority" else " DEFAULT 'todo'"
                     await conn.execute(
                         text(
                             f"ALTER TABLE `{table.name}` "
@@ -1197,11 +1199,15 @@ class CatchAllMiddleware(BaseHTTPMiddleware):
         try:
             return await call_next(request)
         except Exception as exc:
-            import traceback
-            traceback.print_exc()
+            from app.db.session import _closed_transport
+
+            if _closed_transport(exc):
+                logger.warning("Database transport closed for %s %s", request.method, request.url.path)
+                return JSONResponse(status_code=503, content={"detail": "Database connection temporarily unavailable. Please retry."}, headers={"Retry-After": "2"})
+            logger.exception("Unhandled request failure for %s %s", request.method, request.url.path)
             return JSONResponse(
                 status_code=500,
-                content={"detail": f"{type(exc).__name__}: {exc}"},
+                content={"detail": "An unexpected server error occurred. Please retry."},
             )
 
 
